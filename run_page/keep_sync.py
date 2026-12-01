@@ -162,7 +162,9 @@ def parse_raw_data_to_nametuple(
         ):
             if with_gpx:
                 gpx_data = parse_points_to_gpx(
-                    run_points_data_gpx, start_time, KEEP2STRAVA[run_data["dataType"]]
+                    run_data,
+                    run_points_data_gpx,
+                    KEEP2STRAVA[run_data["dataType"]],
                 )
                 elevation_gain = gpx_data.get_uphill_downhill().uphill
                 if str(keep_id) not in old_gpx_ids:
@@ -256,66 +258,65 @@ def get_all_keep_tracks(
     return tracks
 
 
-def parse_points_to_gpx(run_points_data, start_time, sport_type):
-    """
-    Convert run points data to GPX format.
+def parse_points_to_gpx(run_data, run_points_data, sport_type):
+    """Convert Keep track points to GPX with validated UTC timestamps."""
+    start_ms = int(run_data["startTime"])
+    end_ms = int(run_data["endTime"])
+    activity_id = run_data.get("id", "<unknown>")
+    if end_ms < start_ms:
+        raise ValueError(f"Keep activity {activity_id}: endTime precedes startTime")
 
-    Args:
-        run_id (str): The ID of the run.
-        run_points_data (list of dict): A list of run data points.
-        start_time (int): The start time for adjusting timestamps. Note that the unit of the start_time is millisecond
+    # Allow one second for rounding at the activity boundaries.
+    lower_ms = start_ms - 1000
+    upper_ms = end_ms + 1000
+    previous_ms = lower_ms
 
-    Returns:
-        gpx_data (str): GPX data in string format.
-    """
-    points_dict_list = []
-    # early timestamp fields in keep's data stands for delta time, but in newly data timestamp field stands for exactly time,
-    # so it doesn't need to plus extra start_time
-    if (
-        run_points_data
-        and run_points_data[0]["timestamp"] > TIMESTAMP_THRESHOLD_IN_DECISECOND
-    ):
-        start_time = 0
-
-    for point in run_points_data:
-        points_dict = {
-            "latitude": point["latitude"],
-            "longitude": point["longitude"],
-            # note that the timestamp of a point is decisecond(分秒)
-            "time": datetime.fromtimestamp(
-                (start_time // 1000 + point["timestamp"] // 10),
-                tz=UTC,
-            ),
-            "elevation": point.get("altitude"),
-            "hr": point.get("hr"),
-        }
-        points_dict_list.append(points_dict)
     gpx = gpxpy.gpx.GPX()
-    gpx.nsmap["gpxtpx"] = "http://www.garmin.com/xmlschemas/TrackPointExtension/v1"
-    gpx_track = gpxpy.gpx.GPXTrack()
-    gpx_track.name = "gpx from keep"
-    gpx_track.type = sport_type
-    gpx.tracks.append(gpx_track)
+    namespace = "http://www.garmin.com/xmlschemas/TrackPointExtension/v1"
+    gpx.nsmap["gpxtpx"] = namespace
 
-    # Create first segment in our GPX track:
-    gpx_segment = gpxpy.gpx.GPXTrackSegment()
-    gpx_track.segments.append(gpx_segment)
-    for p in points_dict_list:
-        point = gpxpy.gpx.GPXTrackPoint(
-            latitude=p["latitude"],
-            longitude=p["longitude"],
-            time=p["time"],
-            elevation=p.get("elevation"),
-        )
-        if p.get("hr") is not None:
-            gpx_extension_hr = ET.fromstring(
-                f"""<gpxtpx:TrackPointExtension xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
-                    <gpxtpx:hr>{p["hr"]}</gpxtpx:hr>
-                    </gpxtpx:TrackPointExtension>
-                    """
+    track = gpxpy.gpx.GPXTrack()
+    track.name = "gpx from keep"
+    track.type = sport_type
+    gpx.tracks.append(track)
+
+    segment = gpxpy.gpx.GPXTrackSegment()
+    track.segments.append(segment)
+
+    for index, point in enumerate(run_points_data, start=1):
+        stamp = int(point["timestamp"])
+        candidates = {
+            start_ms + stamp * 100,  # Relative deciseconds
+            stamp * 100,  # Unix deciseconds
+            stamp,  # Unix milliseconds
+        }
+        valid_times = [
+            candidate
+            for candidate in candidates
+            if previous_ms <= candidate <= upper_ms
+        ]
+        if len(valid_times) != 1:
+            raise ValueError(
+                f"Keep activity {activity_id}, point {index}: "
+                f"timestamp {stamp} has {len(valid_times)} valid interpretations"
             )
-            point.extensions.append(gpx_extension_hr)
-        gpx_segment.points.append(point)
+
+        point_ms = valid_times[0]
+        previous_ms = point_ms
+        track_point = gpxpy.gpx.GPXTrackPoint(
+            latitude=point["latitude"],
+            longitude=point["longitude"],
+            elevation=point.get("altitude"),
+            time=datetime.fromtimestamp(point_ms / 1000, tz=UTC),
+        )
+
+        if point.get("hr") is not None:
+            extension = ET.Element(f"{{{namespace}}}TrackPointExtension")
+            ET.SubElement(extension, f"{{{namespace}}}hr").text = str(point["hr"])
+            track_point.extensions.append(extension)
+
+        segment.points.append(track_point)
+
     return gpx
 
 
