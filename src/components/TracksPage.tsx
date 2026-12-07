@@ -77,7 +77,7 @@ const TrackThumb = memo(function TrackThumb({
       type="button"
       aria-pressed={selected}
       aria-label={`${activity.start_date_local.slice(0, 16)} · ${activity.name} · ${(activity.distance / 1000).toFixed(1)} km`}
-      className={`track-thumb group relative cursor-pointer rounded transition-all ${selected ? 'ring-2 ring-[var(--color-accent)] ring-offset-1 ring-offset-[var(--color-bg)]' : ''}`}
+      className={`track-thumb group relative block cursor-pointer rounded transition-all ${selected ? 'ring-2 ring-[var(--color-accent)] ring-inset' : ''}`}
       onClick={() => onClick(activity)}
       title={`${activity.name} — ${(activity.distance / 1000).toFixed(1)} km`}
     >
@@ -85,7 +85,7 @@ const TrackThumb = memo(function TrackThumb({
         width={size}
         height={size}
         viewBox={`0 0 ${size} ${size}`}
-        className={`transition-opacity ${selected ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'}`}
+        className={`block transition-opacity ${selected ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'}`}
       >
         <polyline
           points={points}
