@@ -54,6 +54,19 @@ body {
   outline: 2px solid var(--color-accent);
   outline-offset: 3px;
 }
+.dashboard .track-thumb:focus-visible {
+  /* .track-cell uses content-visibility (paint containment), so draw inside,
+     leaving a 1px gap inside the 2px inset selection ring. */
+  outline-offset: -5px;
+}
+.dashboard svg .province-path:focus {
+  /* Outlines on SVG shapes render as a clipped bounding box; highlight the shape. */
+  outline: none;
+}
+.dashboard svg .province-path:focus-visible {
+  stroke: var(--color-text);
+  stroke-width: 1;
+}
 .dashboard th,
 .dashboard td {
   padding-right: 12px;
