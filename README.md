@@ -133,6 +133,7 @@ English | [简体中文](https://github.com/yihong0618/running_page/blob/master/
 | [RUN.LOG](https://github.com/bzzd2001)               | <https://run.731558.xyz:6881/>                 | Strava      |
 | [StoneRicky](https://github.com/StoneRicky)          | <https://stonericky.github.io/running_page/>   | COROS       |
 | [coutureone](https://github.com/coutureone)          | <https://run.xcouture.cc/>                     | Garmin      |
+| [yifeigit](https://github.com/yifeigit)           | <https://yifeigit.github.io/running_page//>    | Garmin      |
 </details>
 
 ## How it works
