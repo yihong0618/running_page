@@ -145,7 +145,7 @@ English | [简体中文](https://github.com/yihong0618/running_page/blob/master/
 1. GitHub Actions automatically synchronizes running data and generates page displays
 2. Support for Vercel (recommended) and GitHub Pages automated deployment
 3. React Hooks
-4. Mapbox for map display
+4. Free MapCN map tiles by default, with optional Mapbox, MapTiler and Stadia Maps
 5. Supports most sports apps such as nike strava...
 6. Support for metric and imperial units
 7. Terminal UI (TUI) for browsing activities locally
@@ -887,7 +887,7 @@ python run_page/nike_sync.py eyJhbGciThiMTItNGIw******
    ```bash
    python run_page/gpx_to_strava_sync.py xxx xxx xxx
    or
-   python run_page/tcx_to_strava_sync.py xxx xxx xxx --all
+   python run_page/gpx_to_strava_sync.py xxx xxx xxx --all
    ```
 
 4. if you want to all files add args `--all`
@@ -1178,7 +1178,7 @@ python run_page/gen_svg.py --from-db --title "${{ env.TITLE }}" --type github --
 If you want to change the display color of empty data(only github style), please use `--empty-data-color`:
 
 ```bash
-python run_page/gen_svg.py --from-db --title "${{ env.TITLE }}" --type github --athlete "${{ env.ATHLETE }}" --special-distance 10 --special-distance2 20 --special-color yellow --special-color2 red --output assets/github.svg --use-localtime --min-distance 0.5 ----empty-data-color grey
+python run_page/gen_svg.py --from-db --title "${{ env.TITLE }}" --type github --athlete "${{ env.ATHLETE }}" --special-distance 10 --special-distance2 20 --special-color yellow --special-color2 red --output assets/github.svg --use-localtime --min-distance 0.5 --empty-data-color grey
 ```
 
 Generate grid style svg show
