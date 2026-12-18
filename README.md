@@ -134,6 +134,7 @@ English | [简体中文](https://github.com/yihong0618/running_page/blob/master/
 | [StoneRicky](https://github.com/StoneRicky)          | <https://stonericky.github.io/running_page/>   | COROS       |
 | [coutureone](https://github.com/coutureone)          | <https://run.xcouture.cc/>                     | Garmin      |
 | [yifeigit](https://github.com/yifeigit)           | <https://yifeigit.github.io/running_page//>    | Garmin      |
+| [orangeboyChen](https://github.com/orangeboyChen)    | <https://blog.nowcent.cn/activities/>          | Apple Health |
 </details>
 
 ## How it works

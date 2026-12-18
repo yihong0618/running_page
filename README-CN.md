@@ -131,6 +131,7 @@ R.I.P. 希望大家都能健康顺利的跑过终点，逝者安息。
 | [StoneRicky](https://github.com/StoneRicky)       | <https://stonericky.github.io/running_page/>   | COROS       |
 | [coutureone](https://github.com/coutureone)       | <https://run.xcouture.cc/>                     | Garmin      |
 | [yifeigit](https://github.com/yifeigit)           | <https://yifeigit.github.io/running_page//>    | Garmin      |
+| [orangeboyChen](https://github.com/orangeboyChen) | <https://blog.nowcent.cn/activities/>          | 苹果健康    |
 </details>
 
 ## 它是怎么工作的
