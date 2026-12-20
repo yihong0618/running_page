@@ -1,5 +1,5 @@
 import React from 'react';
-import { pathForRun } from '../../utils/geoUtils';
+import { isIndoorActivity, pathForRun } from '../../utils/geoUtils';
 import type { Activity } from '../../utils/utils';
 import {
   NO_ROUTE_DATA,
@@ -37,8 +37,7 @@ const RoutePreview: React.FC<RoutePreviewProps> = ({
     indoor: boolean;
   }> = activitiesWithRoutes.map((activity, index) => {
     const path = pathForRun(activity);
-    const indoor =
-      activity.subtype === 'indoor' || activity.subtype === 'treadmill';
+    const indoor = isIndoorActivity(activity, path);
     // Use different colors for multiple routes
     const colors = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6'];
     const color = indoor ? INDOOR_COLOR : colors[index % colors.length];
@@ -91,7 +90,12 @@ const RoutePreview: React.FC<RoutePreviewProps> = ({
 
   return (
     <div className={`${styles.routePreview} ${className || ''}`}>
-      <svg width={svgWidth} height={svgHeight} className={styles.routeSvg}>
+      <svg
+        viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+        className={styles.routeSvg}
+        role="img"
+        aria-label="Route preview"
+      >
         {/* Background */}
         <rect
           width={svgWidth}

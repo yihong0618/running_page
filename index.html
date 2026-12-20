@@ -18,11 +18,16 @@
 
         // Apply theme before first paint (mirrors src/core/theme.tsx).
         try {
-          var theme = localStorage.getItem('theme') || 'dark';
+          var theme = localStorage.getItem('theme');
           if (theme !== 'light' && theme !== 'dark') {
-            theme = window.matchMedia('(prefers-color-scheme: dark)').matches
-              ? 'dark'
-              : 'light';
+            var configTheme = '__DEFAULT_THEME__';
+            if (configTheme === 'system') {
+              theme = window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+            } else {
+              theme = configTheme === 'light' ? 'light' : 'dark';
+            }
           }
           var root = document.documentElement;
           root.classList.remove('light', 'dark');

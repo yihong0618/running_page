@@ -1,4 +1,3 @@
-import MapboxLanguage from '@mapbox/mapbox-gl-language';
 import React, {
   useRef,
   useCallback,
@@ -21,33 +20,154 @@ import {
   MAPBOX_TOKEN,
   PROVINCE_FILL_COLOR,
   COUNTRY_FILL_COLOR,
-  USE_DASH_LINE,
-  LINE_OPACITY,
   MAP_HEIGHT,
   PRIVACY_MODE,
   LIGHTS_ON,
-  MAP_TILE_VENDOR,
-  MAP_TILE_ACCESS_TOKEN,
-  getRuntimeSingleRunColor,
+  SINGLE_RUN_COLOR_DARK,
+  SINGLE_RUN_COLOR_LIGHT,
 } from '../../utils/const';
 import {
   Coordinate,
   IViewState,
   geoJsonForMap,
-  getMapStyle,
   isTouchDevice,
 } from '../../utils/geoUtils';
+import {
+  fallbackBrandMapStyle,
+  useBrandMapStyle,
+} from '../../../../core/mapStyle';
 import { RouteAnimator } from '../../utils/routeAnimation';
 import RunMarker from './RunMarker';
 import RunMapButtons from './RunMapButtons';
 import styles from './style.module.css';
 import type { FeatureCollection } from 'geojson';
+import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { RPGeometry } from '../../static/run_countries';
 import './mapbox.css';
 import LightsControl from './LightsControl';
-import { getMapThemeFromCurrentTheme, useTheme } from '../../hooks/useTheme';
+import { useTheme } from '../../hooks/useTheme';
 
-const KEEP_WHEN_LIGHTS_OFF = ['runs2', 'runs2-indoor', 'animated-run'];
+const KEEP_WHEN_LIGHTS_OFF = [
+  'background',
+  'runs2',
+  'animated-run',
+  'province',
+  'countries',
+  'overview-clusters-halo',
+  'overview-clusters-dot',
+  'tour-connections',
+  'tour-connection-arrows',
+];
+
+const CLUSTER_LAYER_IDS = ['overview-clusters-dot', 'overview-clusters-halo'];
+
+interface TourLabelPoint {
+  x: number;
+  y: number;
+  order: number;
+  city: string;
+  kmLabel: string | null;
+}
+
+const CARD_W = 124;
+const CARD_H = 48;
+
+const LABEL_OFFSETS: [number, number][] = [
+  [108, -46],
+  [-108, -46],
+  [108, 54],
+  [-108, 54],
+  [126, 2],
+  [-126, 2],
+  [10, -82],
+  [10, 88],
+  [172, -62],
+  [-172, -62],
+  [172, 78],
+  [-172, 78],
+  [190, 4],
+  [-190, 4],
+  [8, -140],
+  [8, 146],
+  [235, -80],
+  [-235, -80],
+  [235, 95],
+  [-235, 95],
+  [255, 0],
+  [-255, 0],
+];
+
+const overlapArea = (
+  ax1: number,
+  ay1: number,
+  ax2: number,
+  ay2: number,
+  bx1: number,
+  by1: number,
+  bx2: number,
+  by2: number
+) => Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1)) * Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+
+const layoutTourLabels = (
+  points: TourLabelPoint[],
+  width: number,
+  height: number
+) => {
+  const placed: {
+    lx: number;
+    ly: number;
+    pt: TourLabelPoint;
+  }[] = [];
+  const rects: [number, number, number, number][] = [];
+
+  for (const pt of points) {
+    let best: { lx: number; ly: number } | null = null;
+    let bestScore = Infinity;
+
+    for (const [dx, dy] of LABEL_OFFSETS) {
+      const lx = pt.x + dx;
+      const ly = pt.y + dy;
+      const x1 = lx - CARD_W / 2;
+      const y1 = ly - CARD_H / 2;
+      const x2 = x1 + CARD_W;
+      const y2 = y1 + CARD_H;
+
+      let score = 0;
+      for (const r of rects) {
+        score +=
+          overlapArea(x1 - 10, y1 - 8, x2 + 10, y2 + 8, ...r) * 10;
+      }
+      for (const other of points) {
+        // Keep labels clear of other city dots
+        score +=
+          overlapArea(x1 - 6, y1 - 6, x2 + 6, y2 + 6, other.x - 14, other.y - 14, other.x + 14, other.y + 14) * 5;
+      }
+      // Keep cards inside viewport bounds
+      if (x1 < 10) score += (10 - x1) * 80;
+      if (y1 < 44) score += (44 - y1) * 80;
+      if (x2 > width - 10) score += (x2 - (width - 10)) * 80;
+      if (y2 > height - 10) score += (y2 - (height - 10)) * 80;
+
+      if (score < bestScore) {
+        bestScore = score;
+        best = { lx, ly };
+      }
+    }
+
+    const chosen = best ?? { lx: pt.x + 110, ly: pt.y - 50 };
+    placed.push({ ...chosen, pt });
+    rects.push([
+      chosen.lx - CARD_W / 2,
+      chosen.ly - CARD_H / 2,
+      chosen.lx + CARD_W / 2,
+      chosen.ly + CARD_H / 2,
+    ]);
+  }
+
+  return placed;
+};
+
+const CUSTOM_LAYER_IDS = new Set(KEEP_WHEN_LIGHTS_OFF);
 
 interface IRunMapProps {
   title: string;
@@ -55,6 +175,11 @@ interface IRunMapProps {
   setViewState: (_viewState: IViewState) => void;
   changeYear: (_year: string) => void;
   geoData: FeatureCollection<RPGeometry>;
+  overviewClusters?: FeatureCollection;
+  tourConnections?: FeatureCollection;
+  tourBeacons?: FeatureCollection;
+  disableSingleRunAnimation?: boolean;
+  onUserInteract?: () => void;
   thisYear: string;
   animationTrigger?: number; // Optional trigger to force animation replay
 }
@@ -71,6 +196,11 @@ const RunMap = ({
   setViewState,
   changeYear,
   geoData,
+  overviewClusters,
+  tourConnections,
+  tourBeacons,
+  disableSingleRunAnimation = false,
+  onUserInteract,
   thisYear,
   animationTrigger,
 }: IRunMapProps) => {
@@ -83,14 +213,52 @@ const RunMap = ({
   const [mapError, setMapError] = useState<string | null>(null);
 
   const { theme } = useTheme();
-  const currentMapTheme = getMapThemeFromCurrentTheme(theme);
-  const singleRunColor = getRuntimeSingleRunColor();
-
-  // Generate map style based on current theme
-  const mapStyle = useMemo(
-    () => getMapStyle(MAP_TILE_VENDOR, currentMapTheme, MAP_TILE_ACCESS_TOKEN),
-    [currentMapTheme]
+  const brandMapStyle = useBrandMapStyle(theme === 'dark');
+  const fallbackMapStyle = useMemo(
+    () => fallbackBrandMapStyle(theme === 'dark'),
+    [theme]
   );
+  const mapStyle = (brandMapStyle ?? fallbackMapStyle) as React.ComponentProps<
+    typeof Map
+  >['mapStyle'];
+  const singleRunColor =
+    theme === 'dark' ? SINGLE_RUN_COLOR_DARK : SINGLE_RUN_COLOR_LIGHT;
+
+  // Register a custom directional arrow icon for tour connection lines
+  useEffect(() => {
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+
+    const ensureArrow = () => {
+      if (map.hasImage('tour-direction-arrow')) return;
+      const size = 48;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.beginPath();
+      ctx.moveTo(11, 8);
+      ctx.lineTo(39, 24);
+      ctx.lineTo(11, 40);
+      ctx.closePath();
+      ctx.fillStyle = singleRunColor;
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = theme === 'dark' ? '#171717' : '#ffffff';
+      ctx.stroke();
+      map.addImage('tour-direction-arrow', ctx.getImageData(0, 0, size, size), {
+        pixelRatio: 2,
+      });
+    };
+
+    ensureArrow();
+    map.on('style.load', ensureArrow);
+    return () => {
+      map.off('style.load', ensureArrow);
+    };
+  }, [mapRef, mapStyle, singleRunColor, theme]);
 
   // Mapbox GL JS requires a token even when using other vendors
   // Always use the MAPBOX_TOKEN from const.ts (user may have set their own token)
@@ -103,61 +271,59 @@ const RunMap = ({
    */
   const switchLayerVisibility = useCallback(
     (map: MapInstance, nextLights: boolean) => {
-      const styleJson = map.getStyle();
-      styleJson.layers.forEach((it: { id: string }) => {
-        if (!KEEP_WHEN_LIGHTS_OFF.includes(it.id)) {
-          if (nextLights) map.setLayoutProperty(it.id, 'visibility', 'visible');
-          else map.setLayoutProperty(it.id, 'visibility', 'none');
-        }
-      });
+      if (!map || !map.isStyleLoaded()) return;
+      try {
+        const styleJson = map.getStyle();
+        if (!styleJson?.layers) return;
+        styleJson.layers.forEach((it: { id: string }) => {
+          if (!CUSTOM_LAYER_IDS.has(it.id)) {
+            map.setLayoutProperty(
+              it.id,
+              'visibility',
+              nextLights ? 'visible' : 'none'
+            );
+          }
+        });
+      } catch (error) {
+        console.warn('Error switching layer visibility:', error);
+      }
     },
     []
   );
 
-  // Update map when theme changes
+  const lightsRef = useRef(lights);
   useEffect(() => {
-    if (mapRef.current) {
-      const map = mapRef.current.getMap();
-      let restoreStyleTimer: ReturnType<typeof setTimeout> | undefined;
+    lightsRef.current = lights;
+  }, [lights]);
 
-      // Save current map state before changing style
-      const currentCenter = map.getCenter();
-      const currentZoom = map.getZoom();
-      const currentBearing = map.getBearing();
-      const currentPitch = map.getPitch();
+  // React-map-gl owns mapStyle and sources; re-apply visibility after each style load.
+  useEffect(() => {
+    const map = mapRef.current?.getMap();
+    if (!map) return;
 
-      // Apply new style
-      map.setStyle(mapStyle);
+    const handleStyleLoad = () => {
+      switchLayerVisibility(map, lightsRef.current);
+      if (!ROAD_LABEL_DISPLAY) {
+        const layers = (map.getStyle()?.layers ?? []) as MapStyleLayer[];
+        layers
+          .filter(
+            (layer) =>
+              (layer.type === 'symbol' || layer.type === 'composite') &&
+              (layer.layout?.['text-field'] !== undefined ||
+                layer.layout?.text_field !== undefined)
+          )
+          .forEach((layer) => {
+            if (map.getLayer(layer.id)) map.removeLayer(layer.id);
+          });
+      }
+    };
 
-      // Create a stable handler for style.load to ensure proper cleanup
-      const handleStyleLoad = () => {
-        // Add a small delay to ensure style is fully loaded
-        restoreStyleTimer = setTimeout(() => {
-          try {
-            // Restore map view state
-            map.setCenter(currentCenter);
-            map.setZoom(currentZoom);
-            map.setBearing(currentBearing);
-            map.setPitch(currentPitch);
-
-            // Reapply layer visibility settings with current lights state
-            switchLayerVisibility(map, lights);
-          } catch (error) {
-            console.warn('Error applying map style changes:', error);
-          }
-        }, 100);
-      };
-
-      // Use once to automatically remove the listener after it fires
-      map.once('style.load', handleStyleLoad);
-      return () => {
-        map.off('style.load', handleStyleLoad);
-        if (restoreStyleTimer) {
-          clearTimeout(restoreStyleTimer);
-        }
-      };
-    }
-  }, [mapStyle, lights, switchLayerVisibility]); // Include lights to ensure layer visibility updates correctly when theme changes
+    map.on('style.load', handleStyleLoad);
+    handleStyleLoad();
+    return () => {
+      map.off('style.load', handleStyleLoad);
+    };
+  }, [switchLayerVisibility]);
 
   useEffect(() => {
     if (mapRef.current) {
@@ -167,24 +333,18 @@ const RunMap = ({
       let tileErrorCount = 0;
       const MAX_TILE_ERRORS = 10;
 
-      const handleStyleError = (e: unknown) => {
-        console.error('❌ Map style failed to load:', e);
+      const handleStyleError = (e: { error?: Error; sourceId?: string }) => {
+        const message = String(e.error?.message ?? '');
+        if (
+          e.sourceId ||
+          /fonts\/|glyph|Could not load image|sprite|iconset/i.test(message)
+        ) {
+          return;
+        }
+        console.error('Map style error:', e);
         setMapError(
           'Map tiles failed to load. Please check your internet connection.'
         );
-
-        if (MAP_TILE_VENDOR === 'mapcn') {
-          console.warn('⚠️ Carto Basemaps (MapCN) failed to load.');
-          console.info('💡 Possible solutions:');
-          console.info('   1. Check your internet connection');
-          console.info(
-            '   2. If in China, Carto may be blocked.  Try fallback:'
-          );
-          console.info('      - Change MAP_TILE_VENDOR to "mapcn_openfreemap"');
-          console.info(
-            '      - Or use MAP_TILE_VENDOR = "maptiler" with free token'
-          );
-        }
       };
 
       const handleTileError = () => {
@@ -230,62 +390,54 @@ const RunMap = ({
 
   // Apply layer visibility when lights setting changes
   useEffect(() => {
-    if (mapRef.current) {
-      const map = mapRef.current.getMap();
-      // Add a small delay to ensure map is ready
-      const visibilityTimer = setTimeout(() => {
-        try {
-          switchLayerVisibility(map, lights);
-        } catch (error) {
-          console.warn('Error switching layer visibility:', error);
-        }
-      }, 50);
-      return () => clearTimeout(visibilityTimer);
-    }
+    const map = mapRef.current?.getMap();
+    if (map) switchLayerVisibility(map, lights);
   }, [lights, switchLayerVisibility]);
 
-  const mapRefCallback = useCallback(
-    (ref: MapRef) => {
-      if (ref !== null) {
-        const map = ref.getMap();
-        if (map && IS_CHINESE) {
-          map.addControl(new MapboxLanguage({ defaultLanguage: 'zh-Hans' }));
-        }
-        // all style resources have been downloaded
-        // and the first visually complete rendering of the base style has occurred.
-        // it's odd. when use style other than mapbox, the style.load event is not triggered.Add commentMore actions
-        // so I use data event instead of style.load event and make sure we handle it only once.
-        map.on('data', (event) => {
-          if (event.dataType !== 'style' || mapRef.current) {
-            return;
-          }
-          if (!ROAD_LABEL_DISPLAY) {
-            const layers = (map.getStyle().layers ?? []) as MapStyleLayer[];
-            const labelLayerNames = layers
-              .filter(
-                (layer) =>
-                  (layer.type === 'symbol' || layer.type === 'composite') &&
-                  (layer.layout?.['text-field'] !== undefined ||
-                    layer.layout?.text_field !== undefined)
-              )
-              .map((layer) => layer.id);
-            labelLayerNames.forEach((layerId) => {
-              map.removeLayer(layerId);
-            });
-          }
-          mapRef.current = ref;
-          switchLayerVisibility(map, lights);
-        });
-      }
-      if (mapRef.current) {
-        const map = mapRef.current.getMap();
-        switchLayerVisibility(map, lights);
-      }
-    },
-    [lights, switchLayerVisibility]
-  );
+  const [resizeTick, setResizeTick] = useState(0);
+  useEffect(() => {
+    const onResize = () => setResizeTick((t) => t + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
-  const initGeoDataLength = geoData.features.length;
+  const tourLabelLayout = useMemo(() => {
+    void resizeTick;
+    if (!tourBeacons || tourBeacons.features.length === 0) return [];
+    const mapContainer = document.querySelector(
+      '#map-container .mapboxgl-map'
+    ) as HTMLElement | null;
+    const width = mapContainer?.clientWidth || 900;
+    const height = mapContainer?.clientHeight || 520;
+    const viewport = new WebMercatorViewport({
+      width,
+      height,
+      longitude: viewState.longitude ?? 121.5,
+      latitude: viewState.latitude ?? 38.86,
+      zoom: viewState.zoom ?? 10,
+    });
+    const pts: TourLabelPoint[] = [];
+    for (const [i, f] of tourBeacons.features.entries()) {
+      if (f.geometry.type !== 'Point') continue;
+      const [lng, lat] = f.geometry.coordinates as number[];
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+      const [x, y] = viewport.project([lng, lat]);
+      const km = typeof f.properties?.km === 'number' ? f.properties.km : null;
+      pts.push({
+        x,
+        y,
+        order: Number(f.properties?.order ?? i + 1),
+        city: String(f.properties?.city ?? ''),
+        kmLabel:
+          km === null
+            ? null
+            : `${km >= 100 ? Math.round(km).toLocaleString('en-US') : km.toFixed(1)} km`,
+      });
+    }
+    pts.sort((a, b) => a.order - b.order);
+    return layoutTourLabels(pts, width, height);
+  }, [tourBeacons, viewState, resizeTick]);
+
   const isBigMap = (viewState.zoom ?? 0) <= 3;
 
   useEffect(() => {
@@ -304,21 +456,21 @@ const RunMap = ({
     }
   }, [isBigMap, mapGeoData]);
 
-  let combinedGeoData = geoData;
-  if (isBigMap && IS_CHINESE && mapGeoData) {
-    // Show boundary and line together, combine geoData(only when not combine yet)
-    if (geoData.features.length === initGeoDataLength) {
-      combinedGeoData = {
+  const combinedGeoData = useMemo<FeatureCollection>(() => {
+    if (isBigMap && IS_CHINESE && mapGeoData) {
+      return {
         type: 'FeatureCollection',
-        features: geoData.features.concat(mapGeoData.features),
-      };
+        features: [...geoData.features, ...mapGeoData.features],
+      } as FeatureCollection;
     }
-  }
+    return geoData as FeatureCollection;
+  }, [geoData, mapGeoData, isBigMap]);
 
   // Memoize expensive calculations
   const { isSingleRun, startLon, startLat, endLon, endLat, isIndoorRun } =
     useMemo(() => {
       const isSingle =
+        !disableSingleRunAnimation &&
         geoData.features.length === 1 &&
         geoData.features[0].geometry.coordinates.length;
 
@@ -343,11 +495,7 @@ const RunMap = ({
         endLat,
         isIndoorRun: isIndoor,
       };
-    }, [geoData]);
-
-  const dash = useMemo(() => {
-    return USE_DASH_LINE && !isSingleRun && !isBigMap ? [2, 2] : [2, 0];
-  }, [isSingleRun, isBigMap]);
+    }, [geoData, disableSingleRunAnimation]);
 
   const onMove = useCallback(
     ({ viewState }: { viewState: IViewState }) => {
@@ -435,26 +583,52 @@ const RunMap = ({
     }
   }, [animationTrigger, isSingleRun, startRouteAnimation]);
 
-  const handleMapClick = useCallback(() => {
-    if (!isSingleRun) return;
-    startRouteAnimation();
-  }, [isSingleRun, startRouteAnimation]);
+  const handleMapClick = useCallback(
+    (event: {
+      features?: { geometry?: { type?: string; coordinates?: unknown } }[];
+    }) => {
+      if (!isSingleRun) {
+        const coords = event.features?.[0]?.geometry?.coordinates;
+        if (
+          Array.isArray(coords) &&
+          typeof coords[0] === 'number' &&
+          typeof coords[1] === 'number'
+        ) {
+          onUserInteract?.();
+          mapRef.current?.getMap().easeTo({
+            center: [coords[0], coords[1]],
+            zoom: 11.5,
+            duration: 600,
+          });
+        }
+        return;
+      }
+      startRouteAnimation();
+    },
+    [isSingleRun, startRouteAnimation, onUserInteract]
+  );
 
   return (
     <Map
       {...viewState}
       onMove={onMove}
       onClick={handleMapClick}
+      onDragStart={onUserInteract}
+      onWheel={onUserInteract}
+      interactiveLayerIds={isSingleRun ? [] : CLUSTER_LAYER_IDS}
       style={style}
       mapStyle={mapStyle}
-      ref={mapRefCallback}
+      ref={mapRef}
       cooperativeGestures={isTouchDevice()}
       mapboxAccessToken={mapboxAccessToken}
+      localIdeographFontFamily="sans-serif"
     >
       {mapError && (
         <div className={styles.mapErrorNotification}>
           <span>⚠️ {mapError}</span>
-          <button onClick={() => window.location.reload()}>Reload Page</button>
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload Page
+          </button>
           <a
             href="https://github.com/yihong0618/running_page#map-tiles-customization"
             target="_blank"
@@ -489,36 +663,233 @@ const RunMap = ({
           type="line"
           paint={{
             'line-color': ['get', 'color'],
-            'line-width': isBigMap && lights ? 1 : 2,
-            'line-dasharray': dash,
-            'line-opacity':
-              isSingleRun || isBigMap || !lights ? 1 : LINE_OPACITY,
-            'line-blur': 1,
+            'line-width': isSingleRun
+              ? 4
+              : ['interpolate', ['linear'], ['zoom'], 4, 2.2, 8, 2.6, 12, 3.2],
+            'line-opacity': isSingleRun ? 0.3 : 0.85,
+            'line-blur': 0,
           }}
           layout={{
             'line-join': 'round',
             'line-cap': 'round',
           }}
-          filter={['!=', ['get', 'indoor'], true]}
-        />
-        <Layer
-          id="runs2-indoor"
-          type="line"
-          paint={{
-            'line-color': ['get', 'color'],
-            'line-width': isBigMap && lights ? 1 : 2,
-            'line-dasharray': [4, 3],
-            'line-opacity':
-              isSingleRun || isBigMap || !lights ? 0.6 : LINE_OPACITY * 0.6,
-            'line-blur': 1,
-          }}
-          layout={{
-            'line-join': 'round',
-            'line-cap': 'round',
-          }}
-          filter={['==', ['get', 'indoor'], true]}
         />
       </Source>
+      {tourLabelLayout.length > 0 && !isSingleRun && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 5,
+          }}
+        >
+          <svg
+            width="100%"
+            height="100%"
+            style={{ position: 'absolute', inset: 0, overflow: 'visible' }}
+          >
+            {tourLabelLayout.map(({ pt, lx, ly }) => (
+              <g key={`line-${pt.order}`}>
+                <line
+                  x1={pt.x}
+                  y1={pt.y}
+                  x2={lx}
+                  y2={ly}
+                  stroke={singleRunColor}
+                  strokeWidth={1.5}
+                  opacity={0.75}
+                />
+                <circle cx={pt.x} cy={pt.y} r={11} fill={singleRunColor} opacity={0.2} />
+                <circle
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={6.5}
+                  fill={singleRunColor}
+                  stroke={theme === 'dark' ? '#171717' : '#ffffff'}
+                  strokeWidth={2}
+                />
+              </g>
+            ))}
+          </svg>
+          {tourLabelLayout.map(({ pt, lx, ly }) => (
+            <div
+              key={`card-${pt.order}`}
+              style={{
+                position: 'absolute',
+                left: lx - CARD_W / 2,
+                top: ly - CARD_H / 2,
+                width: CARD_W,
+                height: CARD_H,
+                boxSizing: 'border-box',
+                background: theme === 'dark' ? 'rgba(23,23,23,0.92)' : 'rgba(255,255,255,0.94)',
+                border: `1.5px solid ${singleRunColor}`,
+                borderRadius: 12,
+                padding: '5px 9px',
+                boxShadow: '0 2px 10px rgba(0,0,0,0.4)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  lineHeight: '18px',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    background: singleRunColor,
+                    color: theme === 'dark' ? '#171717' : '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 800,
+                    flexShrink: 0,
+                  }}
+                >
+                  {pt.order}
+                </span>
+                <span
+                  style={{
+                    color: theme === 'dark' ? '#f2f2f2' : '#1a1a1a',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {pt.city}
+                </span>
+              </div>
+              {pt.kmLabel && (
+                <div
+                  style={{
+                    color: singleRunColor,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    lineHeight: '18px',
+                    paddingLeft: 26,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {pt.kmLabel}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {!isSingleRun && tourConnections && tourConnections.features.length > 0 && (
+        <Source id="tour-connections" type="geojson" data={tourConnections}>
+          <Layer
+            id="tour-connections"
+            type="line"
+            paint={{
+              'line-color': singleRunColor,
+              'line-width': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                3,
+                3,
+                8,
+                2.4,
+              ],
+              'line-opacity': 0.85,
+            }}
+            layout={{
+              'line-join': 'round',
+              'line-cap': 'round',
+            }}
+          />
+          <Layer
+            id="tour-connection-arrows"
+            type="symbol"
+            layout={{
+              'symbol-placement': 'line',
+              'symbol-spacing': 85,
+              'icon-image': 'tour-direction-arrow',
+              'icon-size': 1,
+              'icon-allow-overlap': true,
+              'icon-ignore-placement': true,
+              'icon-rotation-alignment': 'map',
+            }}
+          />
+        </Source>
+      )}
+      {!isSingleRun && overviewClusters && overviewClusters.features.length > 0 && (
+        <Source id="overview-clusters" type="geojson" data={overviewClusters}>
+          <Layer
+            id="overview-clusters-halo"
+            type="circle"
+            maxzoom={10}
+            paint={{
+              'circle-color': singleRunColor,
+              'circle-radius': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                3,
+                24,
+                6,
+                18,
+                10,
+                4,
+              ],
+              'circle-opacity': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                4,
+                0.25,
+                8,
+                0.12,
+                10,
+                0,
+              ],
+              'circle-blur': 0.7,
+            }}
+          />
+          <Layer
+            id="overview-clusters-dot"
+            type="circle"
+            maxzoom={10}
+            paint={{
+              'circle-color': singleRunColor,
+              'circle-radius': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                3,
+                7,
+                6,
+                6,
+                10,
+                2,
+              ],
+              'circle-opacity': [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                4,
+                0.95,
+                8,
+                0.75,
+                10,
+                0,
+              ],
+              'circle-stroke-width': 1.5,
+              'circle-stroke-color': theme === 'dark' ? '#171717' : '#ffffff',
+            }}
+          />
+        </Source>
+      )}
       {isSingleRun && animatedPoints.length > 0 && (
         <Source
           id="animated-run"
@@ -542,9 +913,8 @@ const RunMap = ({
             type="line"
             paint={{
               'line-color': ['get', 'color'],
-              'line-width': isIndoorRun ? 2 : 3,
+              'line-width': isIndoorRun ? 3.5 : 4.5,
               'line-opacity': 1,
-              'line-dasharray': isIndoorRun ? [4, 3] : [2, 0],
             }}
             layout={{
               'line-join': 'round',

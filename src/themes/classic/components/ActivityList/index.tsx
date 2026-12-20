@@ -18,6 +18,7 @@ import { SHOW_ELEVATION_GAIN, HOME_PAGE_TITLE } from '../../utils/const';
 import { DIST_UNIT, M_TO_DIST } from '../../utils/utils';
 import type { Activity } from '../../utils/utils';
 import useActivities from '../../hooks/useActivities';
+import { ThemePresetSwitcher } from '@/components/ThemePresetSwitcher';
 // Layout constants (avoid magic numbers)
 const ITEM_WIDTH = 280;
 const ITEM_GAP = 20;
@@ -71,18 +72,32 @@ const ActivityChart = lazy(loadActivityChart);
 
 void loadActivityChart();
 
-const MonthOfLifeSvg = (sportType: string) => {
-  const path = sportType === 'all' ? './mol.svg' : `./mol_${sportType}.svg`;
-  return lazy(() => loadSvgComponent(totalStat, path));
+const LIFE_SVG_BY_SPORT: Record<string, string> = {
+  all: './mol.svg',
+  running: './mol_running.svg',
+  walking: './mol_walking.svg',
+  hiking: './mol_hiking.svg',
+  cycling: './mol_cycling.svg',
+  swimming: './mol_swimming.svg',
+  skiing: './mol_skiing.svg',
 };
 
-const RunningSvg = MonthOfLifeSvg('running');
-const WalkingSvg = MonthOfLifeSvg('walking');
-const HikingSvg = MonthOfLifeSvg('hiking');
-const CyclingSvg = MonthOfLifeSvg('cycling');
-const SwimmingSvg = MonthOfLifeSvg('swimming');
-const SkiingSvg = MonthOfLifeSvg('skiing');
-const AllSvg = MonthOfLifeSvg('all');
+const lifeSvgs = Object.fromEntries(
+  Object.entries(LIFE_SVG_BY_SPORT)
+    .filter(([, path]) => path in totalStat)
+    .map(([key, path]) => [
+      key,
+      lazy(() => loadSvgComponent(totalStat, path)),
+    ])
+);
+
+const SPORT_TYPE_LABELS: Record<string, string> = {
+  all: 'All',
+  running: 'Running',
+  walking: 'Walking',
+  cycling: 'Cycling',
+  Workout: 'Workout',
+};
 
 const yearSummarySvgs = Object.fromEntries(
   Object.keys(yearSummaryStats).map((path) => [
@@ -177,7 +192,16 @@ const getSportTypeOptions = (activityData: Activity[]) => {
     sportTypeSet.delete('Ride');
     sportTypeSet.add('cycling');
   }
-  cache.sportTypeOptions = ['all', ...sportTypeSet];
+  const priority = ['all', 'running', 'walking', 'cycling'];
+  const ordered = [...sportTypeSet].sort((a, b) => {
+    const ia = priority.indexOf(a);
+    const ib = priority.indexOf(b);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    }
+    return a.localeCompare(b);
+  });
+  cache.sportTypeOptions = ['all', ...ordered.filter((t) => t !== 'all')];
   return cache.sportTypeOptions;
 };
 
@@ -204,7 +228,7 @@ const formatTime = (seconds: number): string => {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = Math.floor(seconds % 60);
-  return `${h}h ${m}m ${s}s`;
+  return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
 };
 
 const formatPace = (speed: number): string => {
@@ -305,7 +329,7 @@ const groupActivitiesByInterval = (
           break;
         }
         case 'day':
-          key = date.toLocaleDateString('zh').replaceAll('/', '-');
+          key = activity.start_date_local.slice(0, 10);
           index = 0;
           break;
         default:
@@ -354,7 +378,7 @@ const sortPeriodSummaries = (
   Object.entries(activitiesByInterval)
     .sort(([a], [b]) => {
       if (interval === 'day') {
-        return new Date(b).getTime() - new Date(a).getTime();
+        return b.localeCompare(a);
       }
       if (interval === 'week') {
         const [yearA, weekA] = a.split('-W').map(Number);
@@ -606,11 +630,24 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
 }) => {
   const [isFlipped, setIsFlipped] = useState(false);
   const showChart = ['month', 'week', 'year'].includes(interval);
+  const flippable = interval === 'day' && activities.length > 0;
+
   const handleCardClick = useCallback(() => {
-    if (interval === 'day' && activities.length > 0) {
+    if (flippable) {
       setIsFlipped((current) => !current);
     }
-  }, [activities.length, interval]);
+  }, [flippable]);
+
+  const handleCardKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!flippable) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        handleCardClick();
+      }
+    },
+    [flippable, handleCardClick]
+  );
 
   const data: ChartData[] = useMemo(() => {
     if (!showChart) return [];
@@ -638,11 +675,15 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
 
   return (
     <div
-      className={`${styles.activityCard} ${interval === 'day' ? styles.activityCardFlippable : ''}`}
+      className={`${styles.activityCard} ${flippable ? styles.activityCardFlippable : ''}`}
       onClick={handleCardClick}
+      role={flippable ? 'button' : undefined}
+      tabIndex={flippable ? 0 : undefined}
+      aria-pressed={flippable ? isFlipped : undefined}
+      title={flippable ? (isFlipped ? '点击返回' : '点击查看轨迹') : undefined}
+      onKeyDown={handleCardKeyDown}
       style={{
-        cursor:
-          interval === 'day' && activities.length > 0 ? 'pointer' : 'default',
+        cursor: flippable ? 'pointer' : 'default',
       }}
     >
       <div className={`${styles.cardInner} ${isFlipped ? styles.flipped : ''}`}>
@@ -711,8 +752,11 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
         </div>
 
         {/* Back side - Route preview */}
-        {interval === 'day' && activities.length > 0 && (
+        {flippable && (
           <div className={styles.cardBack}>
+            <div className={styles.cardBackHeader}>
+              <span>{period}</span>
+            </div>
             <div className={styles.routeContainer}>
               <Suspense fallback={null}>
                 <RoutePreview activities={activities} />
@@ -780,16 +824,17 @@ const ActivityList: React.FC = () => {
     if (interval !== 'life') return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Only handle arrow keys
+      if (e.target instanceof HTMLElement) {
+        const tag = e.target.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      }
+      if (e.key === 'Escape') {
+        setSelectedYear(null);
+        return;
+      }
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
 
-      // Prevent default scrolling behavior
       e.preventDefault();
-
-      // Remove focus from current element to avoid visual confusion
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
 
       const currentIndex = selectedYear
         ? availableYears.indexOf(selectedYear)
@@ -827,8 +872,19 @@ const ActivityList: React.FC = () => {
     navigate('/');
   };
 
+  const lifeSportOptions = useMemo(
+    () =>
+      sportTypeOptions.filter(
+        (type) => type === 'all' || type in lifeSvgs
+      ),
+    [sportTypeOptions]
+  );
+
   function toggleInterval(newInterval: IntervalType): void {
-    if (newInterval === 'life' && sportType !== 'all') {
+    if (
+      newInterval === 'life' &&
+      !lifeSportOptions.includes(sportType)
+    ) {
       setSportType('all');
     }
     if (newInterval === 'day') {
@@ -902,37 +958,81 @@ const ActivityList: React.FC = () => {
   const SelectedYearSvg = selectedYear
     ? yearSummarySvgs[`./year_summary_${selectedYear}.svg`]
     : null;
+  const DefaultLifeSvg = lifeSvgs[sportType] ?? lifeSvgs.all;
 
   return (
     <div className={styles.activityList}>
       <div className={styles.filterContainer} ref={setFilterContainerRef}>
-        <button className={styles.smallHomeButton} onClick={handleHomeClick}>
+        <button
+          type="button"
+          className={styles.smallHomeButton}
+          onClick={handleHomeClick}
+        >
           {HOME_PAGE_TITLE}
         </button>
-        <select
-          onChange={(e) => setSportType(e.target.value)}
-          value={sportType}
-        >
-          {sportTypeOptions.map((type) => (
-            <option
-              key={type}
-              value={type}
-              disabled={interval === 'life' && type !== 'all'}
-            >
-              {type}
-            </option>
-          ))}
-        </select>
-        <select
-          onChange={(e) => toggleInterval(e.target.value as IntervalType)}
-          value={interval}
-        >
-          <option value="year">{ACTIVITY_TOTAL.YEARLY_TITLE}</option>
-          <option value="month">{ACTIVITY_TOTAL.MONTHLY_TITLE}</option>
-          <option value="week">{ACTIVITY_TOTAL.WEEKLY_TITLE}</option>
-          <option value="day">{ACTIVITY_TOTAL.DAILY_TITLE}</option>
-          <option value="life">Life</option>
-        </select>
+        <div className={styles.selectWrap}>
+          <select
+            className={styles.filterSelect}
+            aria-label="Sport type"
+            onChange={(e) => {
+              setSportType(e.target.value);
+              if (interval === 'life') setSelectedYear(null);
+            }}
+            value={sportType}
+          >
+            {sportTypeOptions.map((type) => (
+              <option
+                key={type}
+                value={type}
+                disabled={interval === 'life' && !lifeSportOptions.includes(type)}
+              >
+                {SPORT_TYPE_LABELS[type] ?? type}
+              </option>
+            ))}
+          </select>
+          <svg
+            className={styles.chevron}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </div>
+        <div className={styles.selectWrap}>
+          <select
+            className={styles.filterSelect}
+            aria-label="Interval"
+            onChange={(e) => toggleInterval(e.target.value as IntervalType)}
+            value={interval}
+          >
+            <option value="year">{ACTIVITY_TOTAL.YEARLY_TITLE}</option>
+            <option value="month">{ACTIVITY_TOTAL.MONTHLY_TITLE}</option>
+            <option value="week">{ACTIVITY_TOTAL.WEEKLY_TITLE}</option>
+            <option value="day">{ACTIVITY_TOTAL.DAILY_TITLE}</option>
+            <option value="life">Life</option>
+          </select>
+          <svg
+            className={styles.chevron}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </div>
+        <ThemePresetSwitcher
+          variant="icon-box"
+          className={`${styles.filterControl} ${styles.iconControl}`}
+        />
       </div>
 
       {interval === 'life' && (
@@ -942,6 +1042,9 @@ const ActivityList: React.FC = () => {
             {availableYears.map((year) => (
               <button
                 key={year}
+                type="button"
+                aria-pressed={selectedYear === year}
+                title="点击查看年度海报，再次点击返回"
                 className={`${styles.yearButton} ${selectedYear === year ? styles.yearButtonActive : ''}`}
                 onClick={() =>
                   setSelectedYear(selectedYear === year ? null : year)
@@ -951,24 +1054,15 @@ const ActivityList: React.FC = () => {
               </button>
             ))}
           </div>
-          <Suspense fallback={<div>Loading SVG...</div>}>
+          <p className={styles.lifeHint}>
+            点击年份查看年度海报，再次点击或按 Esc 返回全周期（可用 ← → 切换年份）
+          </p>
+          <Suspense fallback={<div className={styles.lifeHint}>Loading SVG...</div>}>
             {SelectedYearSvg ? (
-              // Show Year Summary SVG when a year is selected
               <SelectedYearSvg className={styles.yearSummarySvg} />
-            ) : (
-              // Show Life SVG when no year is selected
-              <>
-                {(sportType === 'running' || sportType === 'Run') && (
-                  <RunningSvg />
-                )}
-                {sportType === 'walking' && <WalkingSvg />}
-                {sportType === 'hiking' && <HikingSvg />}
-                {sportType === 'cycling' && <CyclingSvg />}
-                {sportType === 'swimming' && <SwimmingSvg />}
-                {sportType === 'skiing' && <SkiingSvg />}
-                {sportType === 'all' && <AllSvg />}
-              </>
-            )}
+            ) : DefaultLifeSvg ? (
+              <DefaultLifeSvg className={styles.yearSummarySvg} />
+            ) : null}
           </Suspense>
         </div>
       )}

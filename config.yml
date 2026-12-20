@@ -22,7 +22,8 @@ locale: zh
 theme: dark
 
 # ── 主题预设 ──────────────────────────────────────────────────────────────────
-# 可选值：dashboard（3.0 Dashboard 风格）| classic（旧版多页面风格）| 自定义主题名
+# 默认界面主题：dashboard（3.0 Dashboard 风格）| classic（旧版多页面风格）| 自定义主题名
+# 页面顶部栏可实时切换主题并自动记忆，无需重新构建；也可通过 ?theme=classic 指定
 # 自定义主题：在 src/themes/<name>/ 下创建主题，并在 src/App.tsx 注册后填写对应名称
 theme_preset: dashboard
 

@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from 'react';
 import { intComma } from '../../utils/utils';
 
 interface IStatProperties {
@@ -14,13 +15,35 @@ const Stat = ({
   className = 'pb-2 w-full',
   citySize,
   onClick,
-}: IStatProperties) => (
-  <div className={`${className}`} onClick={onClick}>
-    <span className={`text-${citySize || 5}xl font-bold italic`}>
-      {intComma(value.toString())}
-    </span>
-    <span className="text-lg font-semibold italic">{description}</span>
-  </div>
-);
+}: IStatProperties) => {
+  const sizeClass = citySize === 3 ? 'text-3xl' : 'text-5xl';
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onClick) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onClick();
+    }
+  };
+
+  return (
+    <div
+      className={`${className} ${
+        onClick
+          ? 'stat-clickable -mx-2 rounded-lg px-2 transition-colors hover:bg-[var(--color-run-row-hover-background)]'
+          : ''
+      }`}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={onClick ? handleKeyDown : undefined}
+    >
+      <span className={`${sizeClass} font-bold italic`}>
+        {intComma(value.toString())}
+      </span>
+      <span className="text-lg font-semibold italic">{description}</span>
+    </div>
+  );
+};
 
 export default Stat;

@@ -90,7 +90,6 @@ const RunTable = ({
 
   const handleClick = useCallback(
     (key: string) => {
-      setRunIndex(-1);
       setSortState((currentState) => {
         const initialDirection = key === 'Date' ? 'ascending' : 'descending';
         const nextDirection =
@@ -103,7 +102,7 @@ const RunTable = ({
         return { key, direction: nextDirection };
       });
     },
-    [setRunIndex]
+    []
   );
 
   return (
@@ -111,20 +110,34 @@ const RunTable = ({
       <table className={styles.runTable} cellSpacing="0" cellPadding="0">
         <thead>
           <tr>
-            <th />
-            {sortKeys.map((k) => (
-              <th
-                key={k}
-                aria-sort={
-                  sortState?.key === k ? sortState.direction : undefined
-                }
-                className={styles.sortableHeader}
-              >
-                <button type="button" onClick={() => handleClick(k)}>
-                  {k}
-                </button>
-              </th>
-            ))}
+            <th>Name</th>
+            {sortKeys.map((k) => {
+              const active = sortState?.key === k;
+              return (
+                <th
+                  key={k}
+                  aria-sort={
+                    active ? sortState.direction : undefined
+                  }
+                  className={`${styles.sortableHeader} ${active ? styles.sortableHeaderActive : ''}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleClick(k)}
+                    className={styles.sortButton}
+                  >
+                    <span>{k}</span>
+                    <span aria-hidden="true" className={styles.sortArrow}>
+                      {active
+                        ? sortState.direction === 'ascending'
+                          ? '↑'
+                          : '↓'
+                        : ''}
+                    </span>
+                  </button>
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>

@@ -37,15 +37,9 @@ export interface Activity {
 const titleForShow = (run: Activity): string => {
   const date = run.start_date_local.slice(0, 11);
   const distance = (run.distance / M_TO_DIST).toFixed(2);
-  let name = 'Run';
-  if (run.name.slice(0, 7) === 'Running') {
-    name = 'run';
-  }
-  if (run.name) {
-    name = run.name;
-  }
-  return `${name} ${date} ${distance} ${DIST_UNIT} ${
-    !run.summary_polyline ? '(No map data for this run)' : ''
+  const name = titleForRun(run);
+  return `${name} ${date} ${distance} ${DIST_UNIT}${
+    !run.summary_polyline ? ' (No map data for this run)' : ''
   }`;
 };
 
@@ -83,9 +77,18 @@ const formatRunTime = (moving_time: string): string => {
 // for scroll to the map
 const scrollToMap = () => {
   const mapContainer = document.getElementById('map-container');
-  if (mapContainer) {
-    mapContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+  if (!mapContainer) return;
+  const rect = mapContainer.getBoundingClientRect();
+  const alreadyVisible =
+    rect.top >= 0 && rect.top <= window.innerHeight * 0.4;
+  if (alreadyVisible) return;
+  const reduceMotion = window.matchMedia(
+    '(prefers-reduced-motion: reduce)'
+  ).matches;
+  mapContainer.scrollIntoView({
+    behavior: reduceMotion ? 'auto' : 'smooth',
+    block: 'start',
+  });
 };
 
 const extractCities = (str: string): string[] => {

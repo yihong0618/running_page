@@ -406,7 +406,9 @@ Running Page 3.0 introduces a pluggable theme architecture. Built-in themes incl
 
 ### Switching Themes
 
-Edit `config.yml` and rebuild:
+No separate or rebuild step is needed — all built-in themes ship in one build. Click the layout icon button in the top header icon controls (a map icon in Dashboard, a grid icon in Classic) to switch instantly; the choice is persisted in `localStorage`. You can also open `?theme=classic` or `?theme=dashboard` directly.
+
+`theme_preset` in `config.yml` only sets the initial default theme for first-time visitors:
 
 ```yaml
 # dashboard | classic | custom
@@ -425,7 +427,7 @@ mapbox_token: 'your-token-here'   # https://account.mapbox.com
 avatar: 'https://...'              # Profile avatar URL
 locale: zh                         # zh | en
 theme: dark                        # system | light | dark
-theme_preset: dashboard            # dashboard | classic | custom
+theme_preset: dashboard            # default theme: dashboard | classic | custom (switchable at runtime)
 
 goals:
   Run:

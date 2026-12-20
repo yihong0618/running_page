@@ -409,7 +409,9 @@ Running Page 3.0 引入了可插拔的主题架构。内置主题包括 **Dashbo
 
 ### 切换主题
 
-编辑 `config.yml`，重新构建即可：
+无需分开构建或重新构建，所有内置主题打包在同一份产物中。直接点击页面顶部栏图标区的主题切换按钮（Dashboard 为地图图标，Classic 为网格图标）即可实时切换，选择会自动记忆在浏览器中；也可以通过 URL 参数 `?theme=classic` 或 `?theme=dashboard` 直接打开对应主题。
+
+`config.yml` 中的 `theme_preset` 仅设置首次访问的默认主题：
 
 ```yaml
 # dashboard | classic | 自定义
@@ -428,7 +430,7 @@ mapbox_token: 'your-token-here'   # https://account.mapbox.com
 avatar: 'https://...'              # 头像 URL
 locale: zh                         # zh | en
 theme: dark                        # system | light | dark
-theme_preset: dashboard            # dashboard | classic | 自定义
+theme_preset: dashboard            # 默认界面主题：dashboard | classic | 自定义（页面顶部栏可实时切换）
 
 goals:
   Run:

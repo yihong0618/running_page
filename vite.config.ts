@@ -1,4 +1,5 @@
 import process from 'node:process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -12,12 +13,37 @@ const colorClassMapping: { [key: string]: string } = {
   '#444': 'svg-color-inactive-cell',
   '#4dd2ff': 'svg-color-active-cell',
   '#fff': 'svg-color-text',
+  '#ffffff': 'svg-color-text',
   '#e1ed5e': 'svg-color-text',
 };
 
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
+    {
+      name: 'config-default-theme-html',
+      transformIndexHtml(html) {
+        let theme = 'dark';
+        try {
+          const yamlText = fs.readFileSync(
+            path.resolve(process.cwd(), './config.yml'),
+            'utf-8'
+          );
+          const match = yamlText.match(/^theme\s*:\s*['"]?([a-z]+)['"]?/m);
+          if (
+            match &&
+            (match[1] === 'light' ||
+              match[1] === 'dark' ||
+              match[1] === 'system')
+          ) {
+            theme = match[1];
+          }
+        } catch {
+          // Fall back to dark when config.yml is missing or unreadable
+        }
+        return html.replaceAll('__DEFAULT_THEME__', theme);
+      },
+    },
     react(),
     tailwindcss(),
     yaml(),

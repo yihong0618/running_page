@@ -1,5 +1,6 @@
 import type { Activity } from '../types';
 import { useLocale } from '../hooks/useLocale';
+import { ThemePresetSwitcher } from './ThemePresetSwitcher';
 
 type Page = 'home' | 'tracks' | 'summary';
 
@@ -104,6 +105,7 @@ export function Header({ dark, toggleTheme, page, onNavigate }: HeaderProps) {
               </svg>
             )}
           </button>
+          <ThemePresetSwitcher />
           <button
             type="button"
             onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}
