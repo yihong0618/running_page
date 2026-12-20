@@ -26,6 +26,17 @@ const panel =
 const number = (value: number) =>
   value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
+function sportLabel(type: string, zh: boolean): string {
+  const labels: Record<string, { zh: string; en: string }> = {
+    Run: { zh: '跑步', en: 'Run' },
+    Walk: { zh: '步行', en: 'Walk' },
+    Workout: { zh: '训练', en: 'Workout' },
+    Ride: { zh: '骑行', en: 'Ride' },
+    Hike: { zh: '徒步', en: 'Hike' },
+  };
+  return labels[type]?.[zh ? 'zh' : 'en'] ?? type;
+}
+
 function SummaryCard({
   activities,
   period,
@@ -169,6 +180,7 @@ function SummaryCard({
         <div className="mt-4 space-y-2 border-t border-[var(--color-border)] pt-4">
           {activities.map((a) => (
             <button
+              type="button"
               key={a.run_id}
               className="flex w-full items-center justify-between gap-3 rounded-lg p-2 text-left text-sm hover:bg-[var(--color-bg)]"
               onClick={() => onSelectActivity(a)}
@@ -256,7 +268,7 @@ export function SummaryPage({
               <option value="all">{zh ? '全部运动' : 'All sports'}</option>
               {sports.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {sportLabel(s, zh)}
                 </option>
               ))}
             </select>
@@ -288,6 +300,7 @@ export function SummaryPage({
         >
           {periods.map(([value, label]) => (
             <button
+              type="button"
               key={value}
               aria-pressed={period === value}
               onClick={() => {
@@ -331,7 +344,11 @@ export function SummaryPage({
       )}
       {groups.length > limit && (
         <div className="mt-6 text-center">
-          <button className={control} onClick={() => setLimit((n) => n + 12)}>
+          <button
+            type="button"
+            className={control}
+            onClick={() => setLimit((n) => n + 12)}
+          >
             {zh ? '加载更多' : 'Load more'} ({limit}/{groups.length})
           </button>
         </div>

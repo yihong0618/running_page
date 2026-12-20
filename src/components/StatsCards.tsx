@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import type { Activity, SportFilter } from '../types';
 import { formatDistance, parseMovingTime } from '../hooks/useActivities';
 import { useLocale } from '../hooks/useLocale';
+import { useTheme } from '../hooks/useTheme';
 import { GOALS, DEFAULT_GOAL } from '../config';
 
 interface StatsCardsProps {
@@ -20,6 +21,7 @@ export const StatsCards = memo(function StatsCards({
   onSelectActivity,
 }: StatsCardsProps) {
   const { t, locale } = useLocale();
+  const { dark } = useTheme();
   const goal = GOALS[filter] ?? DEFAULT_GOAL;
   // For Gym, goals are in minutes; for others, goals are in km → convert to meters
   const yearGoalMeters = goal.unit === 'time' ? 0 : goal.yearly * 1000;
@@ -303,6 +305,7 @@ export const StatsCards = memo(function StatsCards({
     if (acts.length === 0) return '';
     const sorted = [...acts].sort((a, b) => b.distance - a.distance);
     const type = sorted[0].type;
+    if (!dark) return type === 'Run' ? '#2f739b' : '#5c7c8d';
     if (type === 'Run') return '#f97316';
     return 'var(--color-text)';
   }
@@ -560,7 +563,7 @@ export const StatsCards = memo(function StatsCards({
           <div className="flex shrink-0 flex-col items-center gap-0">
             <div className="relative h-9 w-9">
               <svg
-                className="h-9 w-9 text-[#f97316]"
+                className={`h-9 w-9 ${dark ? 'text-[#f97316]' : 'text-[#0c4a6e]'}`}
                 viewBox="0 0 24 24"
                 fill="currentColor"
               >

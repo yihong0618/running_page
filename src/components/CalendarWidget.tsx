@@ -88,6 +88,7 @@ export function CalendarWidget({
         <h2 className="text-base font-semibold">{monthLabel}</h2>
         <div className="flex items-center gap-1">
           <button
+            type="button"
             className="rounded px-2 text-sm"
             onClick={() => moveMonth(-1)}
             aria-label={zh ? '上个月' : 'Previous month'}
@@ -95,6 +96,7 @@ export function CalendarWidget({
             ←
           </button>
           <button
+            type="button"
             className="rounded px-2 text-sm"
             onClick={() => moveMonth(1)}
             aria-label={zh ? '下个月' : 'Next month'}
@@ -109,6 +111,7 @@ export function CalendarWidget({
           {formatDistance(distance)} km
         </span>
         <button
+          type="button"
           className="rounded px-2 hover:bg-[var(--color-bg)]"
           onClick={() => goToDate(today)}
         >
@@ -116,6 +119,7 @@ export function CalendarWidget({
         </button>
         {latest && (
           <button
+            type="button"
             className="rounded px-2 hover:bg-[var(--color-bg)]"
             onClick={() => goToDate(new Date(latest))}
           >
@@ -169,6 +173,7 @@ export function CalendarWidget({
           </p>
           {dayActivities.map((activity) => (
             <button
+              type="button"
               key={activity.run_id}
               aria-pressed={selectedActivity?.run_id === activity.run_id}
               className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-[var(--color-bg)] aria-pressed:bg-[var(--color-accent)]/10"

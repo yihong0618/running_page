@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import mapboxgl from 'mapbox-gl';
-import 'mapbox-gl/dist/mapbox-gl.css';
+import {
+  Map as MapLibreMap,
+  NavigationControl,
+  FullscreenControl,
+  ScaleControl,
+  LngLatBounds,
+  setWorkerUrl,
+} from 'maplibre-gl';
+import type { CameraOptions, GeoJSONSource, MapEventType } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import * as polyline from '@mapbox/polyline';
 import type { Activity } from '../types';
 import { hasRoute, routeForActivity } from '../core/routeFallback';
 import { MAPBOX_TOKEN } from '../config';
 import { useLocale } from '../hooks/useLocale';
 import './RouteMap.css';
+
+setWorkerUrl(maplibreWorkerUrl);
 
 export interface RouteMapProps {
   activities: Activity[];
@@ -16,14 +27,98 @@ export interface RouteMapProps {
   onClearSelection?: () => void;
 }
 
-const routeCache = new WeakMap<
-  Activity,
-  {
-    type: 'Feature';
-    properties: { type: string };
-    geometry: { type: 'LineString'; coordinates: number[][] };
-  }[]
->();
+type RouteFeature = {
+  type: 'Feature';
+  properties: { type: string };
+  geometry: { type: 'LineString'; coordinates: number[][] };
+};
+
+const routeCache = new WeakMap<Activity, RouteFeature[]>();
+
+function mapboxTransformRequest(url: string) {
+  if (url.startsWith('mapbox://')) {
+    const rest = url.slice('mapbox://'.length);
+    if (rest.startsWith('sprites/')) {
+      const [, owner, styleId, ...tail] = rest.split('/');
+      const suffix = tail.length ? `/${tail.join('/')}` : '';
+      return {
+        url: `https://api.mapbox.com/styles/v1/${owner}/${styleId}/sprite${suffix}?access_token=${MAPBOX_TOKEN}`,
+      };
+    }
+    if (rest.startsWith('fonts/')) {
+      return {
+        url: `https://api.mapbox.com/fonts/v1/${rest.slice('fonts/'.length)}?access_token=${MAPBOX_TOKEN}`,
+      };
+    }
+    if (rest.startsWith('styles/')) {
+      return {
+        url: `https://api.mapbox.com/${rest}?access_token=${MAPBOX_TOKEN}`,
+      };
+    }
+    if (rest.startsWith('tiles/')) {
+      return {
+        url: `https://api.mapbox.com/v4/${rest.slice('tiles/'.length)}?access_token=${MAPBOX_TOKEN}`,
+      };
+    }
+    return {
+      url: `https://api.mapbox.com/v4/${rest}.json?access_token=${MAPBOX_TOKEN}`,
+    };
+  }
+  if (
+    MAPBOX_TOKEN &&
+    url.startsWith('https://api.mapbox.com/') &&
+    !url.includes('access_token=')
+  ) {
+    return {
+      url: `${url}${url.includes('?') ? '&' : '?'}access_token=${MAPBOX_TOKEN}`,
+    };
+  }
+  return { url };
+}
+
+function rewriteMapboxStyleSources(
+  _previous: unknown,
+  next: import('maplibre-gl').StyleSpecification
+) {
+  const sources = Object.fromEntries(
+    Object.entries(next.sources ?? {}).map(([id, source]) => {
+      if (
+        source &&
+        typeof source === 'object' &&
+        'url' in source &&
+        typeof source.url === 'string' &&
+        source.url.startsWith('mapbox://')
+      ) {
+        return [
+          id,
+          {
+            ...source,
+            url: `https://api.mapbox.com/v4/${source.url.slice(10)}.json`,
+          },
+        ];
+      }
+      return [id, source];
+    })
+  );
+  return {
+    ...next,
+    sources,
+    sprite:
+      typeof next.sprite === 'string'
+        ? next.sprite.replace(
+            /^mapbox:\/\/sprites\/([^/]+)\/([^/]+)$/,
+            'https://api.mapbox.com/styles/v1/$1/$2/sprite'
+          )
+        : next.sprite,
+    glyphs:
+      typeof next.glyphs === 'string'
+        ? next.glyphs.replace(
+            /^mapbox:\/\/fonts\//,
+            'https://api.mapbox.com/fonts/v1/'
+          )
+        : next.glyphs,
+  };
+}
 
 export function RouteMapCanvas({
   activities,
@@ -36,9 +131,9 @@ export function RouteMapCanvas({
   const zh = locale === 'zh';
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<mapboxgl.Map | null>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
   const styleReadyRef = useRef(false);
-  const cameraRef = useRef<mapboxgl.CameraOptions | null>(null);
+  const cameraRef = useRef<CameraOptions | null>(null);
   const fittedRef = useRef<unknown>(null);
   const [provider, setProvider] = useState(MAPBOX_TOKEN ? 'mapbox' : 'carto');
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(
@@ -47,7 +142,7 @@ export function RouteMapCanvas({
   const [retry, setRetry] = useState(0);
   const style =
     provider === 'mapbox'
-      ? `mapbox://styles/mapbox/${dark === false ? 'light' : 'dark'}-v11`
+      ? `https://api.mapbox.com/styles/v1/mapbox/${dark === false ? 'light' : 'dark'}-v11?access_token=${MAPBOX_TOKEN}`
       : `https://basemaps.cartocdn.com/gl/${dark === false ? 'positron' : 'dark-matter'}-gl-style/style.json`;
 
   const displayActivity = useMemo(
@@ -82,11 +177,11 @@ export function RouteMapCanvas({
               Math.abs(lat) <= 90
           );
         if (coordinates.length < 2) return [];
-        const features = [
+        const features: RouteFeature[] = [
           {
-            type: 'Feature' as const,
+            type: 'Feature',
             properties: { type: activity.type },
-            geometry: { type: 'LineString' as const, coordinates },
+            geometry: { type: 'LineString', coordinates },
           },
         ];
         routeCache.set(activity, features);
@@ -98,7 +193,7 @@ export function RouteMapCanvas({
   }, [activities, selectedActivity, displayActivity]);
 
   const routeBounds = useMemo(() => {
-    const bounds = new mapboxgl.LngLatBounds();
+    const bounds = new LngLatBounds();
     for (const route of routes) {
       for (const coord of route.geometry.coordinates)
         bounds.extend(coord as [number, number]);
@@ -122,8 +217,20 @@ export function RouteMapCanvas({
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
     const data = { type: 'FeatureCollection' as const, features: routes };
-    const source = map.getSource('routes') as
-      mapboxgl.GeoJSONSource | undefined;
+    const lineColor: Parameters<MapLibreMap['setPaintProperty']>[2] = [
+      'match',
+      ['get', 'type'],
+      'Run',
+      dark === false ? '#2f6f8f' : '#f97316',
+      'Ride',
+      dark === false ? '#467ea2' : '#3b82f6',
+      'Walk',
+      dark === false ? '#4d8a6d' : '#22c55e',
+      'Workout',
+      dark === false ? '#64748b' : '#4dd2ff',
+      dark === false ? '#64748b' : '#4dd2ff',
+    ];
+    const source = map.getSource('routes') as GeoJSONSource | undefined;
     if (source) source.setData(data);
     else {
       map.addSource('routes', { type: 'geojson', data });
@@ -132,37 +239,31 @@ export function RouteMapCanvas({
         type: 'line',
         source: 'routes',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: {
-          'line-color': [
-            'match',
-            ['get', 'type'],
-            'Run',
-            '#f97316',
-            'Ride',
-            '#3b82f6',
-            '#4dd2ff',
-          ],
-        },
+        paint: { 'line-color': lineColor },
       });
     }
+    map.setPaintProperty('routes', 'line-color', lineColor);
     map.setPaintProperty('routes', 'line-width', selectedActivity ? 3.5 : 2);
-    map.setPaintProperty('routes', 'line-opacity', selectedActivity ? 1 : 0.7);
+    map.setPaintProperty(
+      'routes',
+      'line-opacity',
+      selectedActivity ? 1 : dark === false ? 0.85 : 0.7
+    );
     if (fittedRef.current !== routes) {
       fittedRef.current = routes;
       fitRoutes();
     }
-  }, [routes, selectedActivity, fitRoutes]);
+  }, [routes, selectedActivity, fitRoutes, dark]);
 
   useEffect(() => {
     if (!containerRef.current || !panelRef.current) return;
-    const map = new mapboxgl.Map({
+    const map = new MapLibreMap({
       container: containerRef.current,
-      accessToken: MAPBOX_TOKEN,
-      language: zh ? 'zh-Hans' : 'en',
       style: { version: 8, sources: {}, layers: [] },
       center: [121.4, 31.2],
       zoom: 10,
       ...cameraRef.current,
+      transformRequest: mapboxTransformRequest,
       locale: zh
         ? {
             'Map.Title': '跑步路线地图',
@@ -176,13 +277,13 @@ export function RouteMapCanvas({
         : {},
     });
     mapRef.current = map;
-    map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+    map.addControl(new NavigationControl(), 'top-right');
     map.addControl(
-      new mapboxgl.FullscreenControl({ container: panelRef.current }),
+      new FullscreenControl({ container: panelRef.current }),
       'top-right'
     );
     map.addControl(
-      new mapboxgl.ScaleControl({ unit: 'metric', maxWidth: 90 }),
+      new ScaleControl({ unit: 'metric', maxWidth: 90 }),
       'bottom-left'
     );
     const observer = new ResizeObserver(() => map.resize());
@@ -203,36 +304,63 @@ export function RouteMapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    let failed = false;
-    const onError = (event: mapboxgl.ErrorEvent) => {
+    let styleFailed = false;
+    let timer = 0;
+    const isNonFatalError = (event: MapEventType['error']) => {
+      const message = String(event.error?.message ?? '');
+      // CARTO references Montserrat italic fontstacks that return 404; missing glyphs,
+      // sprite decode races, and individual tile errors don't break the basemap itself.
+      return (
+        Boolean(
+          (event as MapEventType['error'] & { sourceId?: string }).sourceId
+        ) || /fonts\/|glyph|Could not load image|sprite|iconset/i.test(message)
+      );
+    };
+    const onError = (event: MapEventType['error']) => {
       const code = (event.error as Error & { status?: number }).status;
       if (provider === 'mapbox' && (code === 401 || code === 403)) {
         setProvider('carto');
-      } else {
-        failed = true;
+        return;
+      }
+      if (!isNonFatalError(event) && !map.isStyleLoaded()) {
+        styleFailed = true;
         setStatus('error');
       }
     };
-    const onIdle = () => {
-      if (!failed) setStatus('ready');
+    const onStyleLoad = () => {
+      window.clearTimeout(timer);
+      if (!styleFailed) setStatus('ready');
     };
-    const onLoading = () => setStatus('loading');
+    const onIdle = () => {
+      if (!styleFailed) setStatus('ready');
+    };
+    const onLoading = () => {
+      styleFailed = false;
+      setStatus('loading');
+    };
     map.on('error', onError);
     map.on('idle', onIdle);
-    map.once('styledataloading', onLoading);
+    map.on('style.load', onStyleLoad);
+    map.on('styledataloading', onLoading);
     styleReadyRef.current = false;
     map.setStyle(style, {
       diff: false,
-      localFontFamily: undefined,
       localIdeographFontFamily: 'sans-serif',
+      ...(provider === 'mapbox'
+        ? { transformStyle: rewriteMapboxStyleSources }
+        : {}),
     });
-    const timer = window.setTimeout(() => {
-      if (!map.isStyleLoaded()) setStatus('error');
+    timer = window.setTimeout(() => {
+      if (!map.isStyleLoaded()) {
+        styleFailed = true;
+        setStatus('error');
+      }
     }, 15000);
     return () => {
       window.clearTimeout(timer);
       map.off('error', onError);
       map.off('idle', onIdle);
+      map.off('style.load', onStyleLoad);
       map.off('styledataloading', onLoading);
     };
   }, [style, provider, retry, zh]);
@@ -294,14 +422,20 @@ export function RouteMapCanvas({
         </div>
         <div className="flex shrink-0 gap-2">
           {selectedActivity && onClearSelection && (
-            <button className="route-map-action" onClick={onClearSelection}>
+            <button
+              type="button"
+              className="route-map-action"
+              onClick={onClearSelection}
+            >
               {zh ? '返回总览' : 'Overview'}
             </button>
           )}
           <button
+            type="button"
             className="route-map-action"
             disabled={!routes.length}
             onClick={fitRoutes}
+            aria-label={zh ? '定位轨迹' : 'Fit routes'}
             title={zh ? '将所有当前轨迹完整放入视野' : 'Fit all current routes'}
           >
             {zh ? '定位轨迹' : 'Fit routes'}
@@ -350,8 +484,10 @@ export function RouteMapCanvas({
         </span>
         {(status === 'error' || (provider === 'carto' && !!MAPBOX_TOKEN)) && (
           <button
+            type="button"
             className="route-map-action"
             onClick={() => {
+              setStatus('loading');
               setProvider(MAPBOX_TOKEN ? 'mapbox' : 'carto');
               setRetry((value) => value + 1);
             }}

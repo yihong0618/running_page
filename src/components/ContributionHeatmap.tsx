@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { exportCard } from '../utils/exportCard';
 import type { Activity, SportFilter } from '../types';
 import {
@@ -8,10 +8,30 @@ import {
   formatPace,
 } from '../hooks/useActivities';
 import { useLocale } from '../hooks/useLocale';
+import { useTheme } from '../hooks/useTheme';
 
 const MAX_VISIBLE_YEARS = 10;
-// One week column: h-3/w-3 cell (12px) + gap-[3px]
-const HEATMAP_WEEK_WIDTH = 15;
+const HEATMAP_GAP = 3;
+const HEATMAP_LABEL_OFFSET = 19; // weekday label (12px) + mr-1 (4px) + outer gap (3px)
+const MIN_HEATMAP_CELL = 12;
+const MAX_HEATMAP_CELL = 20;
+
+function getHeatmapGridMetrics(containerWidth: number, weekCount: number) {
+  const minColumnsWidth =
+    weekCount * MIN_HEATMAP_CELL + (weekCount - 1) * HEATMAP_GAP;
+  const minRowWidth = HEATMAP_LABEL_OFFSET + minColumnsWidth;
+  const availableForCells =
+    containerWidth - HEATMAP_LABEL_OFFSET - (weekCount - 1) * HEATMAP_GAP;
+  const cellSize =
+    containerWidth > 0
+      ? Math.min(
+          MAX_HEATMAP_CELL,
+          Math.max(MIN_HEATMAP_CELL, availableForCells / weekCount)
+        )
+      : MIN_HEATMAP_CELL;
+  const columnsWidth = weekCount * cellSize + (weekCount - 1) * HEATMAP_GAP;
+  return { cellSize, columnsWidth, minRowWidth };
+}
 const weekdayIds = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 interface HeatmapProps {
@@ -36,26 +56,53 @@ const TYPE_PALETTES: Record<string, string[]> = {
   Training: ['#fce7f3', '#f9a8d4', '#ec4899', '#db2777'],
 };
 
+// Calm teal/blue palette for daytime cards, matching the dashboard's #0c4a6e accent.
+const LIGHT_TYPE_PALETTES: Record<string, string[]> = {
+  Run: ['#cfe2ee', '#84b0cc', '#3580a8', '#0c4a6e'],
+  Ride: ['#d3e2ee', '#8ab0ca', '#467ea2', '#234f70'],
+  Hike: ['#d6e5dc', '#94bba5', '#578e73', '#2e5c46'],
+  Training: ['#e3e1ea', '#b9b4cb', '#7d7599', '#4b4368'],
+};
+
+function emptyCellColor(dark: boolean): string {
+  return dark
+    ? 'var(--color-border)'
+    : 'color-mix(in srgb, var(--color-border) 28%, var(--color-card))';
+}
+
 // Color for single-filter modes (intensity by global max)
-function getColor(distance: number, max: number, filter: SportFilter): string {
-  if (distance === 0) return 'var(--color-border)';
+function getColor(
+  distance: number,
+  max: number,
+  filter: SportFilter,
+  dark: boolean
+): string {
+  if (distance === 0) return emptyCellColor(dark);
   const level = Math.ceil(Math.min(distance / max, 1) * 4);
+  const palettes = dark ? TYPE_PALETTES : LIGHT_TYPE_PALETTES;
   const colors: Record<string, string[]> = {
-    all: ['#eef2bd', '#dce68a', '#b7c64b', '#879629'],
-    Run: TYPE_PALETTES.Run,
-    Ride: TYPE_PALETTES.Ride,
-    Hike: TYPE_PALETTES.Hike,
-    Gym: ['#cffafe', '#67e8f9', '#0891b2', '#155e75'],
+    all: dark ? ['#eef2bd', '#dce68a', '#b7c64b', '#879629'] : palettes.Run,
+    Run: palettes.Run,
+    Ride: palettes.Ride,
+    Hike: palettes.Hike,
+    Gym: dark
+      ? ['#cffafe', '#67e8f9', '#0891b2', '#155e75']
+      : ['#cde8ee', '#8ec6d1', '#4a94a6', '#255c6b'],
   };
   const palette = colors[filter] ?? colors.all;
   return palette[level - 1] ?? palette[0];
 }
 
 // Color for "all" mode: ratio is per-type (dayDist / typeMax)
-function getColorAll(typeRatio: number, displayType: string): string {
-  if (typeRatio === 0) return 'var(--color-border)';
+function getColorAll(
+  typeRatio: number,
+  displayType: string,
+  dark: boolean
+): string {
+  if (typeRatio === 0) return emptyCellColor(dark);
   const level = Math.ceil(Math.min(typeRatio, 1) * 4);
-  const palette = TYPE_PALETTES[displayType] ?? TYPE_PALETTES.Training;
+  const palettes = dark ? TYPE_PALETTES : LIGHT_TYPE_PALETTES;
+  const palette = palettes[displayType] ?? palettes.Training;
   return palette[level - 1] ?? palette[0];
 }
 
@@ -208,8 +255,10 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
   onSelectActivity,
 }: HeatmapProps) {
   const { t, locale } = useLocale();
+  const { dark } = useTheme();
   const allYears = useMemo(() => getAvailableYears(activities), [activities]);
   const [selectedYear, setSelectedYear] = useState<number | 'all'>(defaultYear);
+  const [lastSpecificYear, setLastSpecificYear] = useState<number>(defaultYear);
   const [previousDefaultYear, setPreviousDefaultYear] = useState(defaultYear);
   // yearWindowEnd: index into allYears of the last visible year (0-based, most-recent-first)
   const [yearWindowEnd, setYearWindowEnd] = useState(
@@ -220,10 +269,26 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
   const [exportMessage, setExportMessage] = useState('');
   const [exportUrl, setExportUrl] = useState('');
   const [dayActivities, setDayActivities] = useState<Activity[]>([]);
+  const [gridWidth, setGridWidth] = useState(0);
+  const gridWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = gridWrapRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width > 0) {
+        setGridWidth((prev) => (Math.abs(prev - width) > 0.5 ? width : prev));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   if (previousDefaultYear !== defaultYear) {
     setPreviousDefaultYear(defaultYear);
     setSelectedYear(defaultYear);
+    setLastSpecificYear(defaultYear);
     setDayActivities([]);
     setExportUrl('');
     setExportMessage('');
@@ -270,7 +335,9 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
         )
         .map((a) => toDisplayType(a.type))
     );
-    return (['Run', 'Training'] as const).filter((t) => types.has(t));
+    return (['Run', 'Ride', 'Hike', 'Training'] as const).filter((t) =>
+      types.has(t)
+    );
   }, [activities, selectedYear, isAll]);
 
   // Gym: monthly session breakdown
@@ -305,6 +372,31 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
     setExportMessage('');
     setSelectedYear(yr);
     setDayActivities([]);
+    if (typeof yr === 'number') {
+      setLastSpecificYear(yr);
+      const index = allYears.indexOf(yr);
+      if (index >= 0) {
+        setYearWindowEnd((prev) => {
+          const start = Math.max(0, prev - MAX_VISIBLE_YEARS + 1);
+          if (index >= start && index <= prev) return prev;
+          return Math.min(
+            allYears.length - 1,
+            Math.max(MAX_VISIBLE_YEARS - 1, index)
+          );
+        });
+      }
+    }
+  };
+
+  const handleAllClick = () => {
+    if (selectedYear !== 'all') {
+      handleSelectYear('all');
+      return;
+    }
+    const target = allYears.includes(lastSpecificYear)
+      ? lastSpecificYear
+      : (allYears[0] ?? defaultYear);
+    handleSelectYear(target);
   };
 
   // Visible year window
@@ -314,6 +406,8 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
   const canScrollRight = yearWindowEnd < allYears.length - 1;
 
   const shiftWindow = (dir: -1 | 1) => {
+    setExportUrl('');
+    setExportMessage('');
     setYearWindowEnd((prev) =>
       Math.min(Math.max(prev + dir, MAX_VISIBLE_YEARS - 1), allYears.length - 1)
     );
@@ -383,10 +477,20 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">{heatmapTitle}</h2>
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* ALL button */}
+          {/* ALL button (click again to return to previous year) */}
           <button
+            type="button"
             aria-pressed={selectedYear === 'all'}
-            onClick={() => handleSelectYear('all')}
+            title={
+              selectedYear === 'all'
+                ? locale === 'zh'
+                  ? `返回 ${lastSpecificYear}`
+                  : `Back to ${lastSpecificYear}`
+                : locale === 'zh'
+                  ? '查看全部年份'
+                  : 'Show all years'
+            }
+            onClick={handleAllClick}
             className={`rounded px-2.5 py-1 text-xs font-medium ${
               selectedYear === 'all'
                 ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]'
@@ -400,6 +504,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
 
           {/* Left arrow */}
           <button
+            type="button"
             aria-label={
               locale === 'zh' ? '较新的热力图年份' : 'Newer heatmap years'
             }
@@ -425,6 +530,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
           {/* Visible year buttons */}
           {visibleYears.map((y) => (
             <button
+              type="button"
               key={y}
               aria-pressed={selectedYear === y}
               onClick={() => handleSelectYear(y)}
@@ -440,6 +546,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
 
           {/* Right arrow */}
           <button
+            type="button"
             aria-label={
               locale === 'zh' ? '较早的热力图年份' : 'Older heatmap years'
             }
@@ -466,9 +573,11 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
 
           {/* Export button */}
           <button
+            type="button"
             onClick={handleExport}
             disabled={exporting}
             data-export-hidden
+            aria-label={locale === 'zh' ? '导出图片' : 'Export as image'}
             className="flex h-6 w-6 items-center justify-center rounded text-[var(--color-muted)] transition-all hover:text-[var(--color-text)] disabled:opacity-50"
             title={locale === 'zh' ? '导出图片' : 'Export as image'}
           >
@@ -512,119 +621,144 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
         {locale === 'zh' ? '左右滑动查看全年' : 'Swipe to see the full year'}
       </p>
       {/* Year grid(s) */}
-      <div
-        className={
-          selectedYear === 'all' ? 'heatmap-all-years space-y-8' : 'space-y-6'
-        }
-        key={String(selectedYear)}
-      >
-        {yearData.map(({ year: yr, grid, max, monthPositions, stats }, idx) => (
-          <div
-            key={yr}
-            className="heatmap-year-row min-w-[810px]"
-            style={{ animationDelay: `${idx * 60}ms` }}
-          >
-            {/* Year label when showing all */}
-            {selectedYear === 'all' && (
-              <div className="mb-2 flex items-center gap-2">
-                <span className="text-xs font-semibold text-[var(--color-accent)]">
-                  {yr}
-                </span>
-                <span className="text-xs text-[var(--color-muted)]">
-                  {stats.count} {locale === 'zh' ? '次' : 'sessions'}
-                  {!isGym && ` · ${formatDistance(stats.distance)} km`}
-                </span>
-              </div>
-            )}
-            {/* 19px = weekday label column (12px) + mr-1 (4px) + gap (3px) */}
-            <div className="ml-[19px] flex">
-              {monthPositions.map((m) => {
-                // Spread the 12 labels evenly across the grid, like the github svg
-                const monthWidth = (grid.length * HEATMAP_WEEK_WIDTH) / 12;
-                return (
+      <div ref={gridWrapRef} className="w-full">
+        <div
+          className={
+            selectedYear === 'all' ? 'heatmap-all-years space-y-8' : 'space-y-6'
+          }
+          key={String(selectedYear)}
+        >
+          {yearData.map(
+            ({ year: yr, grid, max, monthPositions, stats }, idx) => {
+              const { cellSize, columnsWidth, minRowWidth } =
+                getHeatmapGridMetrics(gridWidth, grid.length);
+              return (
+                <div
+                  key={yr}
+                  className="heatmap-year-row"
+                  style={{
+                    minWidth: `${minRowWidth}px`,
+                    animationDelay: `${idx * 60}ms`,
+                  }}
+                >
+                  {/* Year label when showing all */}
+                  {selectedYear === 'all' && (
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="text-xs font-semibold text-[var(--color-accent)]">
+                        {yr}
+                      </span>
+                      <span className="text-xs text-[var(--color-muted)]">
+                        {stats.count} {locale === 'zh' ? '次' : 'sessions'}
+                        {!isGym && ` · ${formatDistance(stats.distance)} km`}
+                      </span>
+                    </div>
+                  )}
+                  {/* Month labels anchored to their actual starting week column */}
                   <div
-                    key={m.label}
-                    className="text-center text-xs text-[var(--color-muted)]"
-                    style={{
-                      width: `${monthWidth}px`,
-                      minWidth: `${monthWidth}px`,
-                    }}
+                    className="relative ml-[19px]"
+                    style={{ width: `${columnsWidth}px`, height: '18px' }}
                   >
-                    {locale === 'zh'
-                      ? `${m.label}月`
-                      : [
-                          'Jan',
-                          'Feb',
-                          'Mar',
-                          'Apr',
-                          'May',
-                          'Jun',
-                          'Jul',
-                          'Aug',
-                          'Sep',
-                          'Oct',
-                          'Nov',
-                          'Dec',
-                        ][Number(m.label) - 1]}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-1 flex gap-[3px]">
-              <div className="mr-1 flex flex-col gap-[3px]">
-                {dayLabels.map((d, i) => (
-                  <div
-                    key={weekdayIds[i]}
-                    className="flex h-3 w-3 items-center justify-center text-[10px] text-[var(--color-muted)]"
-                  >
-                    {d}
-                  </div>
-                ))}
-              </div>
-              {grid.map((week, weekIdx) => (
-                <div key={week[0].date} className="flex flex-col gap-[3px]">
-                  {/* The first week may start mid-week; pad so days land on their weekday row */}
-                  {weekIdx === 0 &&
-                    Array.from({ length: 7 - week.length }, (_, i) => (
-                      <div key={`pad-${i}`} className="h-3 w-3 shrink-0" />
-                    ))}
-                  {week.map((day) => {
-                    const bgColor =
-                      day.distance === 0
-                        ? 'var(--color-border)'
-                        : isAll
-                          ? getColorAll(day.typeRatio, day.domType)
-                          : getColor(day.distance, max, filter);
-                    const titleText =
-                      day.activities.length === 0
-                        ? day.date
-                        : isGym
-                          ? `${day.date}: ${day.distance} session(s)`
-                          : day.domType === 'Training'
-                            ? `${day.date}: ${Math.round(day.timeSecs / 60)}min`
-                            : `${day.date}: ${(day.activities.reduce((s, a) => s + a.distance, 0) / 1000).toFixed(1)} km`;
-                    return (
-                      <button
-                        type="button"
-                        disabled={!day.activities.length}
-                        aria-label={titleText}
-                        key={day.date}
-                        className="heatmap-day h-3 w-3 shrink-0 rounded-sm transition-colors hover:ring-1 hover:ring-[var(--color-muted)]"
-                        style={{ backgroundColor: bgColor }}
-                        title={titleText}
-                        onClick={() => {
-                          setDayActivities(day.activities);
-                          if (day.activities.length === 1)
-                            onSelectActivity?.(day.activities[0]);
+                    {monthPositions.map((m) => (
+                      <div
+                        key={m.label}
+                        className="absolute top-0 text-xs whitespace-nowrap text-[var(--color-muted)]"
+                        style={{
+                          left: `${m.weekIdx * (cellSize + HEATMAP_GAP)}px`,
                         }}
-                      />
-                    );
-                  })}
+                      >
+                        {locale === 'zh'
+                          ? `${m.label}月`
+                          : [
+                              'Jan',
+                              'Feb',
+                              'Mar',
+                              'Apr',
+                              'May',
+                              'Jun',
+                              'Jul',
+                              'Aug',
+                              'Sep',
+                              'Oct',
+                              'Nov',
+                              'Dec',
+                            ][Number(m.label) - 1]}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-1 flex gap-[3px]">
+                    <div className="mr-1 flex flex-col gap-[3px]">
+                      {dayLabels.map((d, i) => (
+                        <div
+                          key={weekdayIds[i]}
+                          className="flex w-3 items-center justify-center text-[10px] text-[var(--color-muted)]"
+                          style={{ height: `${cellSize}px` }}
+                        >
+                          {d}
+                        </div>
+                      ))}
+                    </div>
+                    {grid.map((week, weekIdx) => (
+                      <div
+                        key={week[0].date}
+                        className="flex flex-col gap-[3px]"
+                        style={{ width: `${cellSize}px` }}
+                      >
+                        {/* The first week may start mid-week; pad so days land on their weekday row */}
+                        {weekIdx === 0 &&
+                          Array.from({ length: 7 - week.length }, (_, i) => (
+                            <div
+                              key={`pad-${i}`}
+                              className="shrink-0"
+                              style={{
+                                width: `${cellSize}px`,
+                                height: `${cellSize}px`,
+                              }}
+                            />
+                          ))}
+                        {week.map((day) => {
+                          const bgColor =
+                            day.distance === 0
+                              ? emptyCellColor(dark)
+                              : isAll
+                                ? getColorAll(day.typeRatio, day.domType, dark)
+                                : getColor(day.distance, max, filter, dark);
+                          const titleText =
+                            day.activities.length === 0
+                              ? day.date
+                              : isGym
+                                ? `${day.date}: ${day.distance} session(s)`
+                                : day.domType === 'Training'
+                                  ? `${day.date}: ${Math.round(day.timeSecs / 60)}min`
+                                  : `${day.date}: ${(day.activities.reduce((s, a) => s + a.distance, 0) / 1000).toFixed(1)} km`;
+                          return (
+                            <button
+                              type="button"
+                              disabled={!day.activities.length}
+                              aria-label={titleText}
+                              key={day.date}
+                              className="heatmap-day shrink-0 rounded-sm transition-colors hover:ring-1 hover:ring-[var(--color-muted)]"
+                              style={{
+                                width: `${cellSize}px`,
+                                height: `${cellSize}px`,
+                                backgroundColor: bgColor,
+                              }}
+                              title={titleText}
+                              onClick={() => {
+                                setDayActivities(day.activities);
+                                if (day.activities.length === 1)
+                                  onSelectActivity?.(day.activities[0]);
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              ))}
-            </div>
-          </div>
-        ))}
+              );
+            }
+          )}
+        </div>
       </div>
 
       {exportMessage && (
@@ -655,6 +789,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
           </span>
           {dayActivities.map((activity) => (
             <button
+              type="button"
               key={activity.run_id}
               className="rounded-md border border-[var(--color-border)] px-2 text-xs hover:bg-[var(--color-bg)]"
               onClick={() => onSelectActivity?.(activity)}
@@ -664,6 +799,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
             </button>
           ))}
           <button
+            type="button"
             aria-label={
               locale === 'zh' ? '关闭当日活动' : 'Close daily activities'
             }
@@ -683,7 +819,7 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
               className="flex items-center gap-1.5 text-[11px] text-[var(--color-muted)]"
             >
               <span className="flex gap-[2px]">
-                {TYPE_PALETTES[tp].map((c) => (
+                {(dark ? TYPE_PALETTES : LIGHT_TYPE_PALETTES)[tp].map((c) => (
                   <span
                     key={c}
                     className="inline-block h-2.5 w-2.5 rounded-sm"
@@ -707,7 +843,8 @@ export const ContributionHeatmap = memo(function ContributionHeatmap({
                   backgroundColor: getColor(
                     ratio * (yearData[0]?.max || 1),
                     yearData[0]?.max || 1,
-                    filter
+                    filter,
+                    dark
                   ),
                 }}
               />

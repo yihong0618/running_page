@@ -125,6 +125,7 @@ export const ChinaMap = memo(function ChinaMap({
         <div className="flex items-center gap-2 text-xs text-[var(--color-muted)]">
           {selectedProvince ? (
             <button
+              type="button"
               onClick={() => onSelectProvince?.(null)}
               className="flex items-center gap-1 text-[var(--color-accent)] transition-opacity hover:opacity-70"
             >
