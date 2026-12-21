@@ -1,4 +1,4 @@
-import mapboxPolyline from '@mapbox/polyline';
+import { cityCenters } from '../static/cityCenters';
 import gcoord from 'gcoord';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { FeatureCollection, LineString, Point, Feature } from 'geojson';
@@ -448,6 +448,10 @@ const resolveExplicitCityKey = (
     }
   }
 
+  if (!key && segs.includes('日本')) {
+    key = segs.find((s) => s.endsWith('町')) || '';
+  }
+
   cache.set(loc, key);
   return key;
 };
@@ -473,14 +477,16 @@ const getCityResolutionContext = (
       const s = segs[j];
       if (ADMIN_DISTRICT_RE.test(s) && !STREET_OR_LOCAL_RE.test(s)) {
         const k = `${prov}:${s}`;
-        if (!districtToCity.has(k)) {
-          districtToCity.set(k, city);
-        }
+        const previous = districtToCity.get(k);
+        districtToCity.set(
+          k,
+          previous === undefined || previous === city ? city : ''
+        );
       }
     }
   }
 
-  // Pass 2: compute median outdoor GPS anchor for each resolved real city
+  // Prefer a median of local outdoor routes over a generic city center.
   const explicitKeyCache = new Map<string, string>();
   const outdoorByCity = new Map<string, Coordinate[]>();
 
@@ -494,6 +500,8 @@ const getCityResolutionContext = (
       explicitKeyCache
     );
     if (!center || !key) continue;
+    const reference = cityCenters.get(key);
+    if (reference && distanceKm(center, reference) > 60) continue;
     let list = outdoorByCity.get(key);
     if (!list) {
       list = [];
@@ -582,6 +590,7 @@ const formatCityLabel = (key: string): string => {
 export interface CityClusterGroup {
   center: Coordinate;
   city: string;
+  firstVisit: string;
   runs: Activity[];
   trackRuns: Activity[];
   view: IViewState;
@@ -599,185 +608,48 @@ export const groupRunsByCityAnchor = (
   allActivities: Activity[]
 ): CityClusterGroup[] => {
   const ctx = getCityResolutionContext(allActivities);
-  const { anchors, districtToCity, explicitKeyCache } = ctx;
-  const items: {
-    run: Activity;
-    anchor: Coordinate;
-    hasLocalTrack: boolean;
-  }[] = [];
+  // Resolve each activity before considering proximity. A reused polyline
+  // must never rename an entire cluster or displace another city's routes.
+  const groups = new Map<string, Omit<CityClusterGroup, 'view'>>();
+  const unnamed: Omit<CityClusterGroup, 'view'>[] = [];
+  for (const run of runs) {
+    const { center: gps } = getRunGeo(run);
+    const key = resolveCityKeyForRun(run, gps, ctx);
+    const reference = ctx.anchors.get(key) ?? cityCenters.get(key);
+    const center = reference ?? gps;
+    if (!center) continue;
 
-  for (let i = 0; i < runs.length; i++) {
-    const run = runs[i];
-    const geo = getRunGeo(run);
-    const pc = geo.center;
-    const explicitKey = resolveExplicitCityKey(
-      run.location_country || '',
-      districtToCity,
-      explicitKeyCache
-    );
-    const ca = explicitKey ? anchors.get(explicitKey) : undefined;
-    if (geo.indoor && ca && pc && distanceKm(pc, ca) > 60) {
-      const shifted = geo.coords.map(([x, y]): Coordinate => [
-        x - pc[0] + ca[0],
-        y - pc[1] + ca[1],
-      ]);
-      const encoded = mapboxPolyline.encode(shifted.map(([x, y]) => [y, x]));
-      items.push({
-        run: { ...run, summary_polyline: encoded },
-        anchor: ca,
-        hasLocalTrack: true,
-      });
-    } else if (pc) {
-      items.push({ run, anchor: pc, hasLocalTrack: true });
-    } else if (ca) {
-      items.push({ run, anchor: ca, hasLocalTrack: false });
-    }
-  }
-
-  const clusters: {
-    center: Coordinate;
-    items: typeof items;
-  }[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    let cl: (typeof clusters)[number] | undefined;
-    for (let k = 0; k < clusters.length; k++) {
-      if (distanceKm(clusters[k].center, item.anchor) <= 30) {
-        cl = clusters[k];
-        break;
-      }
-    }
-    if (cl) {
-      cl.items.push(item);
-      const n = cl.items.length;
-      cl.center = [
-        (cl.center[0] * (n - 1) + item.anchor[0]) / n,
-        (cl.center[1] * (n - 1) + item.anchor[1]) / n,
-      ];
-    } else {
-      clusters.push({ center: item.anchor, items: [item] });
-    }
-  }
-
-  // Resolve each spatial cluster's city name, then merge clusters that share the same
-  // city name (e.g. Dalian downtown + Jinshitan 36.6km apart) or whose centroids drifted <= 30km.
-  const labeled = clusters.map((cl) => {
-    const cityCounts = new Map<string, number>();
-    for (let idx = 0; idx < cl.items.length; idx++) {
-      const item = cl.items[idx];
-      const key = resolveCityKeyForRun(item.run, item.anchor, ctx);
-      if (key) cityCounts.set(key, (cityCounts.get(key) || 0) + 1);
-    }
-    let topKey = '';
-    let topCount = 0;
-    for (const [k, cnt] of cityCounts) {
-      if (cnt > topCount) {
-        topCount = cnt;
-        topKey = k;
-      }
-    }
-    if (!topKey) {
-      topKey = findNearestCityKey(cl.center, anchors, 60);
-    }
-    const city = formatCityLabel(topKey);
-    return { center: cl.center, items: cl.items, city };
-  });
-
-  // Sort larger clusters first so smaller peripheral clusters merge into the city's main center
-  labeled.sort((a, b) => b.items.length - a.items.length);
-
-  const merged: typeof labeled = [];
-  for (let i = 0; i < labeled.length; i++) {
-    const cur = labeled[i];
-    let target: (typeof labeled)[number] | undefined;
-    for (let k = 0; k < merged.length; k++) {
-      const existing = merged[k];
-      const sameCity = cur.city !== '地点' && existing.city === cur.city;
-      const closeCenter = distanceKm(existing.center, cur.center) <= 30;
-      if (sameCity || closeCenter) {
-        target = existing;
-        break;
-      }
-    }
-    if (target) {
-      const prevN = target.items.length;
-      const addN = cur.items.length;
-      const totalN = prevN + addN;
-      target.center = [
-        (target.center[0] * prevN + cur.center[0] * addN) / totalN,
-        (target.center[1] * prevN + cur.center[1] * addN) / totalN,
-      ];
-      for (let j = 0; j < addN; j++) {
-        target.items.push(cur.items[j]);
-      }
-    } else {
-      merged.push({
-        center: cur.center,
-        items: cur.items.slice(),
-        city: cur.city,
-      });
-    }
-  }
-
-  const container = getMapContainerEl();
-  const mapWidth = container?.clientWidth || 900;
-  const mapHeight = container?.clientHeight || 520;
-
-  return merged
-    .map((cl) => {
-      const trackRuns = cl.items
-        .filter((i) => i.hasLocalTrack)
-        .map((i) => i.run);
-      let view: IViewState = {
-        longitude: cl.center[0],
-        latitude: cl.center[1],
-        zoom: 12,
+    let group = key
+      ? groups.get(key)
+      : unnamed.find((other) => distanceKm(other.center, center) <= 30);
+    if (!group) {
+      group = {
+        city: formatCityLabel(key),
+        center,
+        firstVisit: run.start_date_local,
+        runs: [],
+        trackRuns: [],
       };
-      if (trackRuns.length > 0) {
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        for (let t = 0; t < trackRuns.length; t++) {
-          const g = getRunGeo(trackRuns[t]);
-          if (g.coords.length === 0) continue;
-          if (g.minLng < minX) minX = g.minLng;
-          if (g.maxLng > maxX) maxX = g.maxLng;
-          if (g.minLat < minY) minY = g.minLat;
-          if (g.maxLat > maxY) maxY = g.maxLat;
-        }
-        if (Number.isFinite(minX) && Number.isFinite(minY)) {
-          if (minX === maxX && minY === maxY) {
-            view = { longitude: minX, latitude: minY, zoom: 16 };
-          } else {
-            const fit = new WebMercatorViewport({
-              width: mapWidth,
-              height: mapHeight,
-            }).fitBounds(
-              [
-                [minX, minY],
-                [maxX, maxY],
-              ],
-              { padding: 90, maxZoom: 16.5 }
-            );
-            view = {
-              longitude: fit.longitude,
-              latitude: fit.latitude,
-              zoom: fit.zoom,
-            };
-          }
-        }
-      }
+      if (key) groups.set(key, group);
+      else unnamed.push(group);
+    }
+    if (run.start_date_local < group.firstVisit)
+      group.firstVisit = run.start_date_local;
+    group.runs.push(run);
+    // Count distance even when the route is missing or belongs elsewhere.
+    // Never translate an unrelated route onto the city's coordinates.
+    if (gps && (!reference || distanceKm(gps, reference) <= 60)) {
+      group.trackRuns.push(run);
+    }
+  }
 
-      return {
-        center: cl.center,
-        city: cl.city,
-        runs: cl.items.map((i) => i.run),
-        trackRuns,
-        view,
-      };
-    })
+  return [...groups.values(), ...unnamed]
+    .map((group) => ({
+      ...group,
+      view: group.trackRuns.length
+        ? getBoundsForGeoData(geoJsonForRuns(group.trackRuns))
+        : { longitude: group.center[0], latitude: group.center[1], zoom: 10 },
+    }))
     .sort((a, b) => b.runs.length - a.runs.length);
 };
 
