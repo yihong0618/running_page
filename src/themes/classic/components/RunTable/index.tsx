@@ -1,4 +1,10 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, {
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+} from 'react';
 import {
   sortDateFunc,
   sortDateFuncReverse,
@@ -34,6 +40,10 @@ const RunTable = ({
   setRunIndex,
 }: IRunTableProperties) => {
   const [sortState, setSortState] = useState<SortState | null>(null);
+  const runIndexRef = useRef(runIndex);
+  useEffect(() => {
+    runIndexRef.current = runIndex;
+  }, [runIndex]);
 
   const sortKeys = useMemo(() => {
     const keys = [DIST_UNIT, 'Elev', 'Pace', 'BPM', 'Time', 'Date'];
@@ -88,21 +98,31 @@ const RunTable = ({
     [runs]
   );
 
-  const handleClick = useCallback(
-    (key: string) => {
-      setSortState((currentState) => {
-        const initialDirection = key === 'Date' ? 'ascending' : 'descending';
-        const nextDirection =
-          currentState?.key === key
-            ? currentState.direction === 'descending'
-              ? 'ascending'
-              : 'descending'
-            : initialDirection;
+  const handleClick = useCallback((key: string) => {
+    setSortState((currentState) => {
+      const initialDirection = key === 'Date' ? 'ascending' : 'descending';
+      const nextDirection =
+        currentState?.key === key
+          ? currentState.direction === 'descending'
+            ? 'ascending'
+            : 'descending'
+          : initialDirection;
 
-        return { key, direction: nextDirection };
-      });
+      return { key, direction: nextDirection };
+    });
+  }, []);
+
+  const handleSelectRow = useCallback(
+    (elementIndex: number, runId: number) => {
+      if (runIndexRef.current === elementIndex) {
+        setRunIndex(-1);
+        locateActivity([]);
+        return;
+      }
+      setRunIndex(elementIndex);
+      locateActivity([runId]);
     },
-    []
+    [locateActivity, setRunIndex]
   );
 
   return (
@@ -116,9 +136,7 @@ const RunTable = ({
               return (
                 <th
                   key={k}
-                  aria-sort={
-                    active ? sortState.direction : undefined
-                  }
+                  aria-sort={active ? sortState.direction : undefined}
                   className={`${styles.sortableHeader} ${active ? styles.sortableHeaderActive : ''}`}
                 >
                   <button
@@ -147,10 +165,9 @@ const RunTable = ({
               <RunRow
                 key={run.run_id}
                 elementIndex={sourceIndex}
-                locateActivity={locateActivity}
                 run={run}
-                runIndex={runIndex}
-                setRunIndex={setRunIndex}
+                isSelected={runIndex === sourceIndex}
+                onSelect={handleSelectRow}
               />
             );
           })}
@@ -160,4 +177,4 @@ const RunTable = ({
   );
 };
 
-export default RunTable;
+export default React.memo(RunTable);

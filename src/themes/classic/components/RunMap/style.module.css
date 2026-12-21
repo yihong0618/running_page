@@ -155,13 +155,13 @@
 }
 
 /* Base styles for map controls */
-:global(.mapboxgl-ctrl-group) {
+:global(.maplibregl-ctrl-group) {
   background-color: rgba(255, 255, 255, 0.9);
   border-radius: 4px;
   box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
 }
 
-:global(.mapboxgl-ctrl-group > button) {
+:global(.maplibregl-ctrl-group > button) {
   width: 29px;
   height: 29px;
   display: block;

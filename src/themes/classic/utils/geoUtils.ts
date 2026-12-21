@@ -1,13 +1,9 @@
 import * as mapboxPolyline from '@mapbox/polyline';
 import gcoord from 'gcoord';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
-import type {
-  FeatureCollection,
-  LineString,
-  Point,
-  Feature,
-} from 'geojson';
+import type { FeatureCollection, LineString, Point, Feature } from 'geojson';
 import type { GeoJsonProperties } from 'geojson';
+import { decodePolylineWithBBox } from '@core/polyline';
 import type { RPGeometry } from '../static/run_countries';
 import worldGeoJsonUrl from '../static/world.zh.json?url';
 import { getMapThemeFromCurrentTheme } from '../hooks/useTheme';
@@ -36,44 +32,113 @@ export interface IViewState {
   zoom?: number;
 }
 
-export const pathForRun = (run: Activity): Coordinate[] => {
-  try {
-    if (!run.summary_polyline) {
-      return [];
-    }
-    const c = mapboxPolyline.decode(run.summary_polyline);
-    // reverse lat long for mapbox
-    c.forEach((arr) => {
-      [arr[0], arr[1]] = !NEED_FIX_MAP
-        ? [arr[1], arr[0]]
-        : gcoord.transform([arr[1], arr[0]], gcoord.GCJ02, gcoord.WGS84);
-    });
-    // try to use location city coordinate instead, if runpath is incomplete
-    if (c.length === 2 && String(c[0]) === String(c[1])) {
-      const { coordinate } = locationForRun(run);
-      if (coordinate?.[0] && coordinate?.[1]) {
-        return [coordinate, coordinate];
+interface CachedRunGeo {
+  polyline: string | null | undefined;
+  coords: Coordinate[];
+  minLng: number;
+  minLat: number;
+  maxLng: number;
+  maxLat: number;
+  center: Coordinate | null;
+  indoor: boolean;
+}
+
+const runGeoCache = new WeakMap<Activity, CachedRunGeo>();
+const EMPTY_COORDS: Coordinate[] = [];
+
+function getRunGeo(run: Activity): CachedRunGeo {
+  const cached = runGeoCache.get(run);
+  if (cached && cached.polyline === run.summary_polyline) return cached;
+
+  let coords: Coordinate[] = EMPTY_COORDS;
+  let minLng = Infinity;
+  let minLat = Infinity;
+  let maxLng = -Infinity;
+  let maxLat = -Infinity;
+
+  if (run.summary_polyline) {
+    const decoded = decodePolylineWithBBox(run.summary_polyline);
+    if (decoded) {
+      if (!NEED_FIX_MAP) {
+        coords = decoded.coords;
+        minLng = decoded.minLng;
+        minLat = decoded.minLat;
+        maxLng = decoded.maxLng;
+        maxLat = decoded.maxLat;
+      } else {
+        coords = decoded.coords.map(([lng, lat]) => {
+          const [tx, ty] = gcoord.transform(
+            [lng, lat],
+            gcoord.GCJ02,
+            gcoord.WGS84
+          );
+          if (tx < minLng) minLng = tx;
+          if (tx > maxLng) maxLng = tx;
+          if (ty < minLat) minLat = ty;
+          if (ty > maxLat) maxLat = ty;
+          return [tx, ty] as Coordinate;
+        });
+      }
+
+      if (
+        coords.length === 2 &&
+        coords[0][0] === coords[1][0] &&
+        coords[0][1] === coords[1][1]
+      ) {
+        const { coordinate } = locationForRun(run);
+        if (coordinate?.[0] && coordinate?.[1]) {
+          coords = [coordinate, coordinate];
+          minLng = maxLng = coordinate[0];
+          minLat = maxLat = coordinate[1];
+        }
       }
     }
-    return c;
-  } catch (_err) {
-    return [];
   }
+
+  const center: Coordinate | null =
+    coords.length >= 2 && Number.isFinite(minLng) && Number.isFinite(minLat)
+      ? [(minLng + maxLng) / 2, (minLat + maxLat) / 2]
+      : null;
+
+  const isIndoorTagged =
+    run.subtype === 'indoor' || run.subtype === 'treadmill';
+  const indoor = isIndoorTagged
+    ? coords.length < 2 ||
+      !Number.isFinite(minLng) ||
+      Math.max(maxLng - minLng, maxLat - minLat) < 0.003
+    : false;
+
+  const entry: CachedRunGeo = {
+    polyline: run.summary_polyline,
+    coords,
+    minLng,
+    minLat,
+    maxLng,
+    maxLat,
+    center,
+    indoor,
+  };
+  runGeoCache.set(run, entry);
+  return entry;
+}
+
+export const pathForRun = (run: Activity): Coordinate[] => {
+  return getRunGeo(run).coords;
 };
 
 export const isIndoorActivity = (
   run: Activity,
   routePoints?: Coordinate[]
 ): boolean => {
+  if (!routePoints) return getRunGeo(run).indoor;
   if (run.subtype !== 'indoor' && run.subtype !== 'treadmill') return false;
-  const points = routePoints ?? pathForRun(run);
-  if (points.length < 2) return true;
-
+  if (routePoints.length < 2) return true;
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const [x, y] of points) {
+  for (let i = 0; i < routePoints.length; i++) {
+    const [x, y] = routePoints[i];
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
@@ -81,8 +146,6 @@ export const isIndoorActivity = (
     if (y > maxY) maxY = y;
   }
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) return true;
-  // Some providers mislabel outdoor runs with GPS tracks as indoor; treat those as outdoor.
-  // Treadmill GPS drift typically stays within ~300m even for multi-km sessions.
   return Math.max(maxX - minX, maxY - minY) < 0.003;
 };
 
@@ -113,28 +176,49 @@ const colorForRun = (run: Activity, dark: boolean): string => {
   }
 };
 
+const darkFeatureCache = new WeakMap<
+  Activity,
+  { polyline: string | null | undefined; feature: Feature<LineString> }
+>();
+const lightFeatureCache = new WeakMap<
+  Activity,
+  { polyline: string | null | undefined; feature: Feature<LineString> }
+>();
+
+export function featureForRun(run: Activity, dark = true): Feature<LineString> {
+  const cache = dark ? darkFeatureCache : lightFeatureCache;
+  const cached = cache.get(run);
+  if (cached && cached.polyline === run.summary_polyline) return cached.feature;
+
+  const geo = getRunGeo(run);
+  const feature: Feature<LineString> = {
+    type: 'Feature',
+    properties: {
+      color: colorForRun(run, dark),
+      indoor: geo.indoor,
+    },
+    geometry: {
+      type: 'LineString',
+      coordinates: geo.coords,
+    },
+  };
+  cache.set(run, { polyline: run.summary_polyline, feature });
+  return feature;
+}
+
 export const geoJsonForRuns = (
   runs: Activity[],
   dark = true
-): FeatureCollection<LineString> => ({
-  type: 'FeatureCollection',
-  features: runs.map((run) => {
-    const points = pathForRun(run);
-    const indoor = isIndoorActivity(run, points);
-    const color = colorForRun(run, dark);
-    return {
-      type: 'Feature',
-      properties: {
-        color: color,
-        indoor,
-      },
-      geometry: {
-        type: 'LineString',
-        coordinates: points,
-      },
-    };
-  }),
-});
+): FeatureCollection<LineString> => {
+  const features = new Array<Feature<LineString>>(runs.length);
+  for (let i = 0; i < runs.length; i++) {
+    features[i] = featureForRun(runs[i], dark);
+  }
+  return {
+    type: 'FeatureCollection',
+    features,
+  };
+};
 
 let worldGeoJsonPromise: Promise<FeatureCollection<RPGeometry>> | undefined;
 
@@ -165,40 +249,93 @@ export const geoJsonForMap = async (): Promise<
   };
 };
 
+const DEG_TO_RAD = Math.PI / 180;
+
 const distanceKm = (a: Coordinate, b: Coordinate): number => {
-  const R = 6371;
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const dLat = rad(b[1] - a[1]);
-  const dLng = rad(b[0] - a[0]);
+  const dLat = (b[1] - a[1]) * DEG_TO_RAD;
+  const dLng = (b[0] - a[0]) * DEG_TO_RAD;
+  const sinLat = Math.sin(dLat * 0.5);
+  const sinLng = Math.sin(dLng * 0.5);
   const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
+    sinLat * sinLat +
+    Math.cos(a[1] * DEG_TO_RAD) * Math.cos(b[1] * DEG_TO_RAD) * sinLng * sinLng;
+  return 12742 * Math.asin(Math.sqrt(h));
 };
 
+interface ExtractedPathMeta {
+  coords: Coordinate[];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  center: Coordinate;
+}
+
+const featureMetaCache = new WeakMap<
+  Feature<LineString>,
+  ExtractedPathMeta | null
+>();
+
+function getFeatureMeta(f: Feature<LineString>): ExtractedPathMeta | null {
+  const cached = featureMetaCache.get(f);
+  if (cached !== undefined) return cached;
+
+  const raw = f.geometry.coordinates as Coordinate[];
+  if (!raw.length) {
+    featureMetaCache.set(f, null);
+    return null;
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let hasInvalid = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const [x, y] = raw[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      hasInvalid = true;
+      continue;
+    }
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+    featureMetaCache.set(f, null);
+    return null;
+  }
+
+  const coords = hasInvalid
+    ? raw.filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
+    : raw;
+
+  const meta: ExtractedPathMeta = {
+    coords,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    center: [(minX + maxX) / 2, (minY + maxY) / 2],
+  };
+  featureMetaCache.set(f, meta);
+  return meta;
+}
+
 const extractRunPaths = (geoData: FeatureCollection<LineString>) => {
-  const paths: Coordinate[][] = [];
+  const metas: ExtractedPathMeta[] = [];
   const centers: Coordinate[] = [];
 
-  for (const f of geoData.features) {
-    const coords = (f.geometry.coordinates as Coordinate[]).filter(
-      ([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat)
-    );
-    if (!coords.length) continue;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const [x, y] of coords) {
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    }
-    paths.push(coords);
-    centers.push([(minX + maxX) / 2, (minY + maxY) / 2]);
+  for (let i = 0; i < geoData.features.length; i++) {
+    const meta = getFeatureMeta(geoData.features[i]);
+    if (!meta) continue;
+    metas.push(meta);
+    centers.push(meta.center);
   }
-  return { paths, centers };
+  return { metas, centers };
 };
 
 interface RunCluster {
@@ -210,8 +347,15 @@ interface RunCluster {
 // while places with meaningful running volume are all included.
 const selectOverviewClusters = (centers: Coordinate[]): RunCluster[] => {
   const clusters: RunCluster[] = [];
-  centers.forEach((c, i) => {
-    const cluster = clusters.find((cl) => distanceKm(cl.center, c) <= 30);
+  for (let i = 0; i < centers.length; i++) {
+    const c = centers[i];
+    let cluster: RunCluster | undefined;
+    for (let k = 0; k < clusters.length; k++) {
+      if (distanceKm(clusters[k].center, c) <= 30) {
+        cluster = clusters[k];
+        break;
+      }
+    }
     if (cluster) {
       cluster.indices.push(i);
       const n = cluster.indices.length;
@@ -222,15 +366,13 @@ const selectOverviewClusters = (centers: Coordinate[]): RunCluster[] => {
     } else {
       clusters.push({ center: c, indices: [i] });
     }
-  });
+  }
 
   const minCount = Math.max(5, Math.ceil(centers.length * 0.03));
   const kept = clusters.filter((cl) => cl.indices.length >= minCount);
   return kept.length
     ? kept
-    : clusters
-        .sort((a, b) => b.indices.length - a.indices.length)
-        .slice(0, 1);
+    : clusters.sort((a, b) => b.indices.length - a.indices.length).slice(0, 1);
 };
 
 export const overviewClustersForGeoData = (
@@ -252,44 +394,110 @@ export const overviewClustersForGeoData = (
   };
 };
 
-const bboxCenterOf = (coords: Coordinate[]): Coordinate | null => {
-  if (coords.length < 2) return null;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const [x, y] of coords) {
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-  return [(minX + maxX) / 2, (minY + maxY) / 2];
-};
+const STREET_OR_LOCAL_RE =
+  /(路|街|道|巷|号|村|街道|小区|社区|大厦|广场|公园|中心|丁目|線|タワー)$/;
+const EXPLICIT_CITY_RE = /(市|自治州|特别行政区)$/;
+const JAPAN_METRO_RE = /(都|府)(\/|$)/;
+const ADMIN_DISTRICT_RE = /(区|县|旗)$/;
+const PROVINCE_RE = /(省|自治区)$/;
 
-const getCityKey = (run: Activity): string => {
-  const loc = run.location_country || '';
-  if (!loc) return '';
-  const segs = loc.split(',').map((s) => s.trim());
-  return segs.find((s) => /市$|自治州$/.test(s)) || segs[0] || '';
-};
-
-let cityAnchorCache: {
+interface CityResolutionContext {
   source: Activity[];
+  districtToCity: Map<string, string>;
   anchors: Map<string, Coordinate>;
-} | null = null;
+  explicitKeyCache: Map<string, string>;
+}
 
-const getCityAnchors = (allActivities: Activity[]): Map<string, Coordinate> => {
-  if (cityAnchorCache?.source === allActivities) return cityAnchorCache.anchors;
+let cityContextCache: CityResolutionContext | null = null;
+
+const resolveExplicitCityKey = (
+  loc: string,
+  districtToCity: Map<string, string>,
+  cache: Map<string, string>
+): string => {
+  if (!loc) return '';
+  const cached = cache.get(loc);
+  if (cached !== undefined) return cached;
+
+  const segs = loc
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let key = segs.find((s) => EXPLICIT_CITY_RE.test(s)) || '';
+
+  if (!key) {
+    const prov = segs.find((s) => PROVINCE_RE.test(s)) || '';
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (ADMIN_DISTRICT_RE.test(s) && !STREET_OR_LOCAL_RE.test(s)) {
+        const mapped = districtToCity.get(`${prov}:${s}`);
+        if (mapped) {
+          key = mapped;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!key) {
+    const metro = segs.find((s) => JAPAN_METRO_RE.test(s));
+    if (metro) {
+      key = metro.split('/')[0].trim();
+    }
+  }
+
+  cache.set(loc, key);
+  return key;
+};
+
+const getCityResolutionContext = (
+  allActivities: Activity[]
+): CityResolutionContext => {
+  if (cityContextCache?.source === allActivities) return cityContextCache;
+
+  // Pass 1: learn unambiguous (province:district) -> city mappings from full OSM strings
+  const districtToCity = new Map<string, string>();
+  for (let i = 0; i < allActivities.length; i++) {
+    const loc = allActivities[i].location_country || '';
+    if (!loc) continue;
+    const segs = loc
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const city = segs.find((s) => EXPLICIT_CITY_RE.test(s));
+    if (!city) continue;
+    const prov = segs.find((s) => PROVINCE_RE.test(s)) || '';
+    for (let j = 0; j < segs.length; j++) {
+      const s = segs[j];
+      if (ADMIN_DISTRICT_RE.test(s) && !STREET_OR_LOCAL_RE.test(s)) {
+        const k = `${prov}:${s}`;
+        if (!districtToCity.has(k)) {
+          districtToCity.set(k, city);
+        }
+      }
+    }
+  }
+
+  // Pass 2: compute median outdoor GPS anchor for each resolved real city
+  const explicitKeyCache = new Map<string, string>();
   const outdoorByCity = new Map<string, Coordinate[]>();
 
-  for (const r of allActivities) {
+  for (let i = 0; i < allActivities.length; i++) {
+    const r = allActivities[i];
     if (r.subtype === 'indoor' || r.subtype === 'treadmill') continue;
-    const center = bboxCenterOf(pathForRun(r));
-    const key = getCityKey(r);
+    const center = getRunGeo(r).center;
+    const key = resolveExplicitCityKey(
+      r.location_country || '',
+      districtToCity,
+      explicitKeyCache
+    );
     if (!center || !key) continue;
-    if (!outdoorByCity.has(key)) outdoorByCity.set(key, []);
-    outdoorByCity.get(key)!.push(center);
+    let list = outdoorByCity.get(key);
+    if (!list) {
+      list = [];
+      outdoorByCity.set(key, list);
+    }
+    list.push(center);
   }
 
   const anchors = new Map<string, Coordinate>();
@@ -303,8 +511,70 @@ const getCityAnchors = (allActivities: Activity[]): Map<string, Coordinate> => {
     ]);
   }
 
-  cityAnchorCache = { source: allActivities, anchors };
-  return anchors;
+  cityContextCache = {
+    source: allActivities,
+    districtToCity,
+    anchors,
+    explicitKeyCache,
+  };
+  return cityContextCache;
+};
+
+const findNearestCityKey = (
+  coord: Coordinate | null,
+  anchors: Map<string, Coordinate>,
+  maxDistKm = 60
+): string => {
+  if (!coord) return '';
+  let bestKey = '';
+  let bestDist = maxDistKm;
+  for (const [key, anchor] of anchors) {
+    const d = distanceKm(coord, anchor);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestKey = key;
+    }
+  }
+  return bestKey;
+};
+
+const resolveCityKeyForRun = (
+  run: Activity,
+  coord: Coordinate | null,
+  ctx: CityResolutionContext
+): string => {
+  const loc = run.location_country || '';
+  const explicit = resolveExplicitCityKey(
+    loc,
+    ctx.districtToCity,
+    ctx.explicitKeyCache
+  );
+  if (explicit) return explicit;
+
+  const nearest = findNearestCityKey(coord, ctx.anchors, 60);
+  if (nearest) return nearest;
+
+  if (!loc) return '';
+  const segs = loc
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const adminFallback = segs.find(
+    (s) => /(区|县|旗|町|郡|県|府)$/.test(s) && !STREET_OR_LOCAL_RE.test(s)
+  );
+  if (adminFallback) return adminFallback;
+  const nonStreet = segs.find(
+    (s) =>
+      !STREET_OR_LOCAL_RE.test(s) &&
+      !/^\d[\d-]*$/.test(s) &&
+      !/^(中国|日本)$/.test(s)
+  );
+  return nonStreet || '';
+};
+
+const formatCityLabel = (key: string): string => {
+  if (!key) return '地点';
+  return key.replace(/(特别行政区|市|都)$/, '');
 };
 
 export interface CityClusterGroup {
@@ -315,30 +585,41 @@ export interface CityClusterGroup {
   view: IViewState;
 }
 
+const getMapContainerEl = (): HTMLElement | null => {
+  if (typeof document === 'undefined') return null;
+  return document.querySelector(
+    '#map-container .maplibregl-map, #map-container .mapboxgl-map'
+  ) as HTMLElement | null;
+};
+
 export const groupRunsByCityAnchor = (
   runs: Activity[],
   allActivities: Activity[]
 ): CityClusterGroup[] => {
-  const anchors = getCityAnchors(allActivities);
+  const ctx = getCityResolutionContext(allActivities);
+  const { anchors, districtToCity, explicitKeyCache } = ctx;
   const items: {
     run: Activity;
     anchor: Coordinate;
     hasLocalTrack: boolean;
   }[] = [];
 
-  for (const run of runs) {
-    const rawCoords = pathForRun(run);
-    const pc = bboxCenterOf(rawCoords);
-    const ca = anchors.get(getCityKey(run));
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    const geo = getRunGeo(run);
+    const pc = geo.center;
+    const explicitKey = resolveExplicitCityKey(
+      run.location_country || '',
+      districtToCity,
+      explicitKeyCache
+    );
+    const ca = explicitKey ? anchors.get(explicitKey) : undefined;
     if (ca && pc && distanceKm(pc, ca) > 60) {
-      // Indoor/placeholder polylines recorded at a different city: shift shape onto this city
-      const shifted = rawCoords.map(([x, y]): Coordinate => [
+      const shifted = geo.coords.map(([x, y]): Coordinate => [
         x - pc[0] + ca[0],
         y - pc[1] + ca[1],
       ]);
-      const encoded = mapboxPolyline.encode(
-        shifted.map(([x, y]) => [y, x])
-      );
+      const encoded = mapboxPolyline.encode(shifted.map(([x, y]) => [y, x]));
       items.push({
         run: { ...run, summary_polyline: encoded },
         anchor: ca,
@@ -356,10 +637,15 @@ export const groupRunsByCityAnchor = (
     items: typeof items;
   }[] = [];
 
-  for (const item of items) {
-    const cl = clusters.find(
-      (c) => distanceKm(c.center, item.anchor) <= 30
-    );
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    let cl: (typeof clusters)[number] | undefined;
+    for (let k = 0; k < clusters.length; k++) {
+      if (distanceKm(clusters[k].center, item.anchor) <= 30) {
+        cl = clusters[k];
+        break;
+      }
+    }
     if (cl) {
       cl.items.push(item);
       const n = cl.items.length;
@@ -372,7 +658,71 @@ export const groupRunsByCityAnchor = (
     }
   }
 
-  return clusters
+  // Resolve each spatial cluster's city name, then merge clusters that share the same
+  // city name (e.g. Dalian downtown + Jinshitan 36.6km apart) or whose centroids drifted <= 30km.
+  const labeled = clusters.map((cl) => {
+    const cityCounts = new Map<string, number>();
+    for (let idx = 0; idx < cl.items.length; idx++) {
+      const item = cl.items[idx];
+      const key = resolveCityKeyForRun(item.run, item.anchor, ctx);
+      if (key) cityCounts.set(key, (cityCounts.get(key) || 0) + 1);
+    }
+    let topKey = '';
+    let topCount = 0;
+    for (const [k, cnt] of cityCounts) {
+      if (cnt > topCount) {
+        topCount = cnt;
+        topKey = k;
+      }
+    }
+    if (!topKey) {
+      topKey = findNearestCityKey(cl.center, anchors, 60);
+    }
+    const city = formatCityLabel(topKey);
+    return { center: cl.center, items: cl.items, city };
+  });
+
+  // Sort larger clusters first so smaller peripheral clusters merge into the city's main center
+  labeled.sort((a, b) => b.items.length - a.items.length);
+
+  const merged: typeof labeled = [];
+  for (let i = 0; i < labeled.length; i++) {
+    const cur = labeled[i];
+    let target: (typeof labeled)[number] | undefined;
+    for (let k = 0; k < merged.length; k++) {
+      const existing = merged[k];
+      const sameCity = cur.city !== '地点' && existing.city === cur.city;
+      const closeCenter = distanceKm(existing.center, cur.center) <= 30;
+      if (sameCity || closeCenter) {
+        target = existing;
+        break;
+      }
+    }
+    if (target) {
+      const prevN = target.items.length;
+      const addN = cur.items.length;
+      const totalN = prevN + addN;
+      target.center = [
+        (target.center[0] * prevN + cur.center[0] * addN) / totalN,
+        (target.center[1] * prevN + cur.center[1] * addN) / totalN,
+      ];
+      for (let j = 0; j < addN; j++) {
+        target.items.push(cur.items[j]);
+      }
+    } else {
+      merged.push({
+        center: cur.center,
+        items: cur.items.slice(),
+        city: cur.city,
+      });
+    }
+  }
+
+  const container = getMapContainerEl();
+  const mapWidth = container?.clientWidth || 900;
+  const mapHeight = container?.clientHeight || 520;
+
+  return merged
     .map((cl) => {
       const trackRuns = cl.items
         .filter((i) => i.hasLocalTrack)
@@ -387,27 +737,21 @@ export const groupRunsByCityAnchor = (
         let maxX = -Infinity;
         let minY = Infinity;
         let maxY = -Infinity;
-        for (const tr of trackRuns) {
-          for (const [x, y] of pathForRun(tr)) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
+        for (let t = 0; t < trackRuns.length; t++) {
+          const g = getRunGeo(trackRuns[t]);
+          if (g.coords.length === 0) continue;
+          if (g.minLng < minX) minX = g.minLng;
+          if (g.maxLng > maxX) maxX = g.maxLng;
+          if (g.minLat < minY) minY = g.minLat;
+          if (g.maxLat > maxY) maxY = g.maxLat;
         }
         if (Number.isFinite(minX) && Number.isFinite(minY)) {
           if (minX === maxX && minY === maxY) {
             view = { longitude: minX, latitude: minY, zoom: 16 };
           } else {
-            const container =
-              typeof document !== 'undefined'
-                ? (document.querySelector(
-                    '#map-container .mapboxgl-map'
-                  ) as HTMLElement | null)
-                : null;
             const fit = new WebMercatorViewport({
-              width: container?.clientWidth || 900,
-              height: container?.clientHeight || 520,
+              width: mapWidth,
+              height: mapHeight,
             }).fitBounds(
               [
                 [minX, minY],
@@ -423,21 +767,10 @@ export const groupRunsByCityAnchor = (
           }
         }
       }
-      const cityCounts = new Map<string, number>();
-      for (const item of cl.items) {
-        const key = getCityKey(item.run);
-        if (key) cityCounts.set(key, (cityCounts.get(key) || 0) + 1);
-      }
-      const topKey = [...cityCounts.entries()].sort(
-        (a, b) => b[1] - a[1]
-      )[0]?.[0] ?? '';
-      const city = topKey
-        ? topKey.replace(/市$/, '')
-        : '地点';
 
       return {
         center: cl.center,
-        city,
+        city: cl.city,
         runs: cl.items.map((i) => i.run),
         trackRuns,
         view,
@@ -449,15 +782,12 @@ export const groupRunsByCityAnchor = (
 export const getBoundsForGeoData = (
   geoData: FeatureCollection<LineString>
 ): IViewState => {
-  const { paths, centers } = extractRunPaths(geoData);
+  const { metas, centers } = extractRunPaths(geoData);
   if (!centers.length) {
     return { longitude: 20, latitude: 20, zoom: 3 };
   }
 
-  const container =
-    typeof document !== 'undefined'
-      ? document.querySelector('#map-container .mapboxgl-map')
-      : null;
+  const container = getMapContainerEl();
   const width = container?.clientWidth || 800;
   const height = container?.clientHeight || 600;
 
@@ -465,33 +795,36 @@ export const getBoundsForGeoData = (
   let maxLng = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
-  const extendBounds = (coords: Coordinate[]) => {
-    for (const [lng, lat] of coords) {
-      if (lng < minLng) minLng = lng;
-      if (lng > maxLng) maxLng = lng;
-      if (lat < minLat) minLat = lat;
-      if (lat > maxLat) maxLat = lat;
-    }
-  };
 
   let maxZoom = 17.5;
-  let padding = 80;
+  const padding = 80;
 
-  if (paths.length > 1) {
-    const selectedIndices = selectOverviewClusters(centers).flatMap(
-      (cl) => cl.indices
-    );
-    for (const i of selectedIndices) extendBounds(paths[i]);
+  if (metas.length > 1) {
+    const selected = selectOverviewClusters(centers);
+    for (let c = 0; c < selected.length; c++) {
+      const indices = selected[c].indices;
+      for (let k = 0; k < indices.length; k++) {
+        const m = metas[indices[k]];
+        if (m.minX < minLng) minLng = m.minX;
+        if (m.maxX > maxLng) maxLng = m.maxX;
+        if (m.minY < minLat) minLat = m.minY;
+        if (m.maxY > maxLat) maxLat = m.maxY;
+      }
+    }
     maxZoom = 13;
   } else {
-    extendBounds(paths[0]);
+    const m = metas[0];
+    minLng = m.minX;
+    maxLng = m.maxX;
+    minLat = m.minY;
+    maxLat = m.maxY;
   }
 
   if (minLng === maxLng && minLat === maxLat) {
     return {
       longitude: minLng,
       latitude: minLat,
-      zoom: paths.length > 1 ? 13 : 15,
+      zoom: metas.length > 1 ? 13 : 15,
     };
   }
 

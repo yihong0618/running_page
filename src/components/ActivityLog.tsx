@@ -1,6 +1,10 @@
-import { useState, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Activity, SportFilter } from '../types';
 import { formatDuration, formatPace } from '../hooks/useActivities';
+import {
+  getActivityIndex,
+  getActivityMovingSeconds,
+} from '../core/activityIndex';
 import { useLocale } from '../hooks/useLocale';
 
 interface ActivityLogProps {
@@ -17,29 +21,30 @@ const PAGE_SIZE = 16;
 
 type DistanceFilter = 'all' | '10' | '20' | '40';
 
-function typeIcon(type: string): string {
-  const icons: Record<string, string> = {
-    Run: '🏃',
-    Walk: '🚶',
-    Workout: '🏋️',
-    Ride: '🚴',
-    Hike: '🥾',
-  };
-  return icons[type] ?? '📌';
-}
+const TYPE_ICONS: Record<string, string> = {
+  Run: '🏃',
+  Walk: '🚶',
+  Workout: '🏋️',
+  Ride: '🚴',
+  Hike: '🥾',
+};
 
-function typeLabel(type: string, locale: 'zh' | 'en'): string {
-  const labels: Record<string, { zh: string; en: string }> = {
-    Run: { zh: '跑步', en: 'Run' },
-    Walk: { zh: '步行', en: 'Walk' },
-    Workout: { zh: '训练', en: 'Workout' },
-    Ride: { zh: '骑行', en: 'Ride' },
-    Hike: { zh: '徒步', en: 'Hike' },
-  };
-  return labels[type]?.[locale] ?? type;
-}
+const TYPE_LABELS: Record<string, { zh: string; en: string }> = {
+  Run: { zh: '跑步', en: 'Run' },
+  Walk: { zh: '步行', en: 'Walk' },
+  Workout: { zh: '训练', en: 'Workout' },
+  Ride: { zh: '骑行', en: 'Ride' },
+  Hike: { zh: '徒步', en: 'Hike' },
+};
 
-export function ActivityLog({
+const MIN_DISTANCE_METERS: Record<DistanceFilter, number> = {
+  all: 0,
+  '10': 10000,
+  '20': 20000,
+  '40': 40000,
+};
+
+export const ActivityLog = memo(function ActivityLog({
   activities,
   years,
   year,
@@ -52,32 +57,22 @@ export function ActivityLog({
   const [distFilter, setDistFilter] = useState<DistanceFilter>('all');
 
   const sorted = useMemo(() => {
-    const filtered = activities.filter((a) => {
-      const km = a.distance / 1000;
-      switch (distFilter) {
-        case '10':
-          return km >= 10;
-        case '20':
-          return km >= 20;
-        case '40':
-          return km >= 40;
-        default:
-          return true;
-      }
-    });
-    return filtered.sort(
-      (a, b) =>
-        new Date(b.start_date_local).getTime() -
-        new Date(a.start_date_local).getTime()
-    );
+    const base = getActivityIndex(activities).sortedDesc;
+    const minMeters = MIN_DISTANCE_METERS[distFilter];
+    if (minMeters === 0) return base;
+    return base.filter((a) => a.distance >= minMeters);
   }, [activities, distFilter]);
+
   const selectedId = selectedActivity?.run_id;
   const [previousSelection, setPreviousSelection] = useState(selectedId);
   const [previousSorted, setPreviousSorted] = useState(sorted);
   if (previousSelection !== selectedId || previousSorted !== sorted) {
     setPreviousSelection(selectedId);
     setPreviousSorted(sorted);
-    const idx = sorted.findIndex((a) => a.run_id === selectedId);
+    const idx =
+      selectedId != null
+        ? sorted.findIndex((a) => a.run_id === selectedId)
+        : -1;
     if (idx >= 0) {
       setPage(Math.floor(idx / PAGE_SIZE));
     } else if (selectedId != null && distFilter !== 'all') {
@@ -199,62 +194,60 @@ export function ActivityLog({
                 </td>
               </tr>
             )}
-            {pageData.map((a) => (
-              <tr
-                key={a.run_id}
-                tabIndex={onSelectActivity ? 0 : undefined}
-                aria-selected={selectedActivity?.run_id === a.run_id}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onSelectActivity?.(
-                      selectedActivity?.run_id === a.run_id ? null : a
-                    );
-                  }
-                }}
-                onClick={() =>
-                  onSelectActivity?.(
-                    selectedActivity?.run_id === a.run_id ? null : a
-                  )
-                }
-                className={`cursor-pointer border-b border-[var(--color-border)]/30 transition-colors ${
-                  selectedActivity?.run_id === a.run_id
-                    ? 'bg-[var(--color-accent)]/8'
-                    : 'hover:bg-[var(--color-bg)]'
-                }`}
-              >
-                <td className="py-3 text-[var(--color-muted)]">
-                  {a.start_date_local.slice(0, 16).replace('T', ' ')}
-                </td>
-                <td className="py-3">
-                  <span className="text-[var(--color-muted)]">
-                    {typeIcon(a.type)} {typeLabel(a.type, locale)}
-                  </span>
-                </td>
-                <td className="py-3">{a.name || t('run')}</td>
-                <td
-                  className={`py-3 font-mono font-medium ${
-                    selectedActivity?.run_id === a.run_id
-                      ? 'text-[var(--color-accent)]'
-                      : ''
+            {pageData.map((a) => {
+              const isSelected = selectedId === a.run_id;
+              return (
+                <tr
+                  key={a.run_id}
+                  tabIndex={onSelectActivity ? 0 : undefined}
+                  aria-selected={isSelected}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSelectActivity?.(isSelected ? null : a);
+                    }
+                  }}
+                  onClick={() => onSelectActivity?.(isSelected ? null : a)}
+                  className={`cursor-pointer border-b border-[var(--color-border)]/30 transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--color-accent)]/8'
+                      : 'hover:bg-[var(--color-bg)]'
                   }`}
                 >
-                  {(a.distance / 1000).toFixed(1)}
-                  <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
-                    km
-                  </span>
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {formatDuration(a.moving_time)}
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {formatPace(a.average_speed)}
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {a.average_heartrate ? Math.round(a.average_heartrate) : '--'}
-                </td>
-              </tr>
-            ))}
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {a.start_date_local.slice(0, 16).replace('T', ' ')}
+                  </td>
+                  <td className="py-3">
+                    <span className="text-[var(--color-muted)]">
+                      {TYPE_ICONS[a.type] ?? '📌'}{' '}
+                      {TYPE_LABELS[a.type]?.[locale] ?? a.type}
+                    </span>
+                  </td>
+                  <td className="py-3">{a.name || t('run')}</td>
+                  <td
+                    className={`py-3 font-mono font-medium ${
+                      isSelected ? 'text-[var(--color-accent)]' : ''
+                    }`}
+                  >
+                    {(a.distance / 1000).toFixed(1)}
+                    <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
+                      km
+                    </span>
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {formatDuration(getActivityMovingSeconds(a))}
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {formatPace(a.average_speed)}
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {a.average_heartrate
+                      ? Math.round(a.average_heartrate)
+                      : '--'}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -288,4 +281,4 @@ export function ActivityLog({
       </div>
     </div>
   );
-}
+});

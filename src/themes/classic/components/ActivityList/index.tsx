@@ -17,8 +17,19 @@ import { loadSvgComponent } from '../../utils/svgUtils';
 import { SHOW_ELEVATION_GAIN, HOME_PAGE_TITLE } from '../../utils/const';
 import { DIST_UNIT, M_TO_DIST } from '../../utils/utils';
 import type { Activity } from '../../utils/utils';
+import {
+  civilToEpochDay,
+  daysInMonth,
+  getIsoWeekKey,
+  parseDay,
+  parseMonth,
+  parseMovingTime,
+  parseYear,
+  weekdayFromEpochDay,
+} from '@core/activityIndex';
 import useActivities from '../../hooks/useActivities';
 import { ThemePresetSwitcher } from '@/components/ThemePresetSwitcher';
+import ActivityChart from './ActivityChart';
 // Layout constants (avoid magic numbers)
 const ITEM_WIDTH = 280;
 const ITEM_GAP = 20;
@@ -67,10 +78,6 @@ const getInitialListHeight = () =>
 
 const loadRoutePreview = () => import('../RoutePreview');
 const RoutePreview = lazy(loadRoutePreview);
-const loadActivityChart = () => import('./ActivityChart');
-const ActivityChart = lazy(loadActivityChart);
-
-void loadActivityChart();
 
 const LIFE_SVG_BY_SPORT: Record<string, string> = {
   all: './mol.svg',
@@ -85,10 +92,7 @@ const LIFE_SVG_BY_SPORT: Record<string, string> = {
 const lifeSvgs = Object.fromEntries(
   Object.entries(LIFE_SVG_BY_SPORT)
     .filter(([, path]) => path in totalStat)
-    .map(([key, path]) => [
-      key,
-      lazy(() => loadSvgComponent(totalStat, path)),
-    ])
+    .map(([key, path]) => [key, lazy(() => loadSvgComponent(totalStat, path))])
 );
 
 const SPORT_TYPE_LABELS: Record<string, string> = {
@@ -209,20 +213,15 @@ const getAvailableActivityYears = (activityData: Activity[]) => {
   const cache = getActivityListCache(activityData);
   if (cache.availableYears) return cache.availableYears;
 
-  cache.availableYears = Array.from(
-    new Set(
-      activityData.map((activity) =>
-        new Date(activity.start_date_local).getFullYear().toString()
-      )
-    )
-  ).sort((a, b) => Number(b) - Number(a));
+  const yearSet = new Set<string>();
+  for (let i = 0; i < activityData.length; i++) {
+    yearSet.add(activityData[i].start_date_local.slice(0, 4));
+  }
+  cache.availableYears = [...yearSet].sort((a, b) => Number(b) - Number(a));
   return cache.availableYears;
 };
 
-const convertTimeToSeconds = (time: string): number => {
-  const [hours, minutes, seconds] = time.split(':').map(Number);
-  return hours * 3600 + minutes * 60 + seconds;
-};
+const convertTimeToSeconds = (time: string): number => parseMovingTime(time);
 
 const formatTime = (seconds: number): string => {
   const h = Math.floor(seconds / 3600);
@@ -242,9 +241,10 @@ const formatPace = (speed: number): string => {
 
 const generateLabels = (interval: string, period: string): number[] => {
   if (interval === 'month') {
-    const [year, month] = period.split('-').map(Number);
+    const year = Number(period.slice(0, 4));
+    const month = Number(period.slice(5, 7));
     return Array.from(
-      { length: new Date(year, month, 0).getDate() },
+      { length: daysInMonth(year, month - 1) },
       (_, i) => i + 1
     );
   }
@@ -300,75 +300,74 @@ const groupActivitiesByInterval = (
   const cachedGroups = cache.activityGroups.get(cacheKey);
   if (cachedGroups) return cachedGroups;
 
-  const activityGroups = activityData
-    .filter((activity) => matchesSportType(activity, sportTypeArg))
-    .reduce((acc: ActivityGroups, activity) => {
-      const date = new Date(activity.start_date_local);
-      let key: string;
-      let index: number;
-      switch (intervalArg) {
-        case 'year':
-          key = date.getFullYear().toString();
-          index = date.getMonth();
-          break;
-        case 'month':
-          key = `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
-          index = date.getDate() - 1;
-          break;
-        case 'week': {
-          const currentDate = new Date(date.valueOf());
-          currentDate.setDate(
-            currentDate.getDate() + 4 - (currentDate.getDay() || 7)
-          );
-          const yearStart = new Date(currentDate.getFullYear(), 0, 1);
-          const weekNum = Math.ceil(
-            ((currentDate.getTime() - yearStart.getTime()) / 86400000 + 1) / 7
-          );
-          key = `${currentDate.getFullYear()}-W${weekNum.toString().padStart(2, '0')}`;
-          index = (date.getDay() + 6) % 7;
-          break;
-        }
-        case 'day':
-          key = activity.start_date_local.slice(0, 10);
-          index = 0;
-          break;
-        default:
-          key = date.getFullYear().toString();
-          index = 0;
+  const acc: ActivityGroups = {};
+  for (let i = 0; i < activityData.length; i++) {
+    const activity = activityData[i];
+    if (!matchesSportType(activity, sportTypeArg)) continue;
+
+    const s = activity.start_date_local;
+    let key: string;
+    let index: number;
+    switch (intervalArg) {
+      case 'year':
+        key = s.slice(0, 4);
+        index = parseMonth(s);
+        break;
+      case 'month':
+        key = s.slice(0, 7);
+        index = parseDay(s) - 1;
+        break;
+      case 'week': {
+        const y = parseYear(s);
+        const m0 = parseMonth(s);
+        const d = parseDay(s);
+        key = getIsoWeekKey(y, m0, d);
+        index = (weekdayFromEpochDay(civilToEpochDay(y, m0, d)) + 6) % 7;
+        break;
       }
+      case 'day':
+        key = s.slice(0, 10);
+        index = 0;
+        break;
+      default:
+        key = s.slice(0, 4);
+        index = 0;
+    }
 
-      if (!acc[key]) acc[key] = createEmptyActivitySummary();
+    let bucket = acc[key];
+    if (!bucket) {
+      bucket = createEmptyActivitySummary();
+      acc[key] = bucket;
+    }
 
-      const distance = activity.distance / M_TO_DIST;
-      const timeInSeconds = convertTimeToSeconds(activity.moving_time);
-      const speed = timeInSeconds > 0 ? distance / (timeInSeconds / 3600) : 0;
+    const distance = activity.distance / M_TO_DIST;
+    const timeInSeconds = convertTimeToSeconds(activity.moving_time);
+    const speed = timeInSeconds > 0 ? distance / (timeInSeconds / 3600) : 0;
 
-      acc[key].totalDistance += distance;
-      acc[key].totalTime += timeInSeconds;
+    bucket.totalDistance += distance;
+    bucket.totalTime += timeInSeconds;
 
-      if (SHOW_ELEVATION_GAIN && activity.elevation_gain) {
-        acc[key].totalElevationGain += activity.elevation_gain;
-      }
+    if (SHOW_ELEVATION_GAIN && activity.elevation_gain) {
+      bucket.totalElevationGain += activity.elevation_gain;
+    }
 
-      if (activity.average_heartrate) {
-        acc[key].totalHeartRate += activity.average_heartrate;
-        acc[key].heartRateCount += 1;
-      }
+    if (activity.average_heartrate) {
+      bucket.totalHeartRate += activity.average_heartrate;
+      bucket.heartRateCount += 1;
+    }
 
-      acc[key].count += 1;
-      if (intervalArg === 'day') acc[key].activities.push(activity);
-      acc[key].dailyDistances[index] =
-        (acc[key].dailyDistances[index] || 0) + distance;
-      if (distance > acc[key].maxDistance) acc[key].maxDistance = distance;
-      if (speed > acc[key].maxSpeed) acc[key].maxSpeed = speed;
-      if (intervalArg === 'day')
-        acc[key].location = activity.location_country || '';
+    bucket.count += 1;
+    if (intervalArg === 'day') bucket.activities.push(activity);
+    bucket.dailyDistances[index] =
+      (bucket.dailyDistances[index] || 0) + distance;
+    if (distance > bucket.maxDistance) bucket.maxDistance = distance;
+    if (speed > bucket.maxSpeed) bucket.maxSpeed = speed;
+    if (intervalArg === 'day')
+      bucket.location = activity.location_country || '';
+  }
 
-      return acc;
-    }, {} as ActivityGroups);
-
-  cache.activityGroups.set(cacheKey, activityGroups);
-  return activityGroups;
+  cache.activityGroups.set(cacheKey, acc);
+  return acc;
 };
 
 const sortPeriodSummaries = (
@@ -873,18 +872,12 @@ const ActivityList: React.FC = () => {
   };
 
   const lifeSportOptions = useMemo(
-    () =>
-      sportTypeOptions.filter(
-        (type) => type === 'all' || type in lifeSvgs
-      ),
+    () => sportTypeOptions.filter((type) => type === 'all' || type in lifeSvgs),
     [sportTypeOptions]
   );
 
   function toggleInterval(newInterval: IntervalType): void {
-    if (
-      newInterval === 'life' &&
-      !lifeSportOptions.includes(sportType)
-    ) {
+    if (newInterval === 'life' && !lifeSportOptions.includes(sportType)) {
       setSportType('all');
     }
     if (newInterval === 'day') {
@@ -984,7 +977,9 @@ const ActivityList: React.FC = () => {
               <option
                 key={type}
                 value={type}
-                disabled={interval === 'life' && !lifeSportOptions.includes(type)}
+                disabled={
+                  interval === 'life' && !lifeSportOptions.includes(type)
+                }
               >
                 {SPORT_TYPE_LABELS[type] ?? type}
               </option>
@@ -1055,9 +1050,12 @@ const ActivityList: React.FC = () => {
             ))}
           </div>
           <p className={styles.lifeHint}>
-            点击年份查看年度海报，再次点击或按 Esc 返回全周期（可用 ← → 切换年份）
+            点击年份查看年度海报，再次点击或按 Esc 返回全周期（可用 ← →
+            切换年份）
           </p>
-          <Suspense fallback={<div className={styles.lifeHint}>Loading SVG...</div>}>
+          <Suspense
+            fallback={<div className={styles.lifeHint}>Loading SVG...</div>}
+          >
             {SelectedYearSvg ? (
               <SelectedYearSvg className={styles.yearSummarySvg} />
             ) : DefaultLifeSvg ? (

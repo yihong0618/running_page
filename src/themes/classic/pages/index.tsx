@@ -50,6 +50,40 @@ const EMPTY_TOUR_CONNECTIONS: FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
 };
+
+const makeCurvedArc = (
+  from: [number, number],
+  to: [number, number],
+  steps = 28
+): [number, number][] => {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-5) return [from, to];
+  const mx = (from[0] + to[0]) / 2;
+  const my = (from[1] + to[1]) / 2;
+  // Gentle northward-biased perpendicular offset for graceful cartographic arcs
+  let nx = -dy / dist;
+  let ny = dx / dist;
+  if (ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const bend = Math.min(dist * 0.16, 3.2);
+  const cx = mx + nx * bend;
+  const cy = my + ny * bend;
+  const coords: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const inv = 1 - t;
+    coords.push([
+      inv * inv * from[0] + 2 * inv * t * cx + t * t * to[0],
+      inv * inv * from[1] + 2 * inv * t * cy + t * t * to[1],
+    ]);
+  }
+  return coords;
+};
+
 const beaconsForStops = (
   stops: CityClusterGroup[],
   from = 0,
@@ -60,8 +94,10 @@ const beaconsForStops = (
     type: 'Feature',
     properties: {
       order: from + i + 1,
+      stopIndex: from + i,
       city: s.city,
       km: s.runs.reduce((sum, r) => sum + (r.distance || 0), 0) / 1000,
+      runCount: s.runs.length,
     },
     geometry: { type: 'Point', coordinates: s.center },
   })),
@@ -145,7 +181,12 @@ const Index = () => {
   );
   const [disableSingleRunAnimation, setDisableSingleRunAnimation] =
     useState(false);
+  const [activeTourCity, setActiveTourCity] = useState<string | null>(null);
+  const [tourStops, setTourStops] = useState<
+    { stopIndex: number; city: string; km: number; runCount: number }[]
+  >([]);
   const tourTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const tourStopsRef = useRef<CityClusterGroup[]>([]);
 
   const selectedRunIdRef = useRef<number | null>(null);
   const selectedRunDateRef = useRef<string | null>(null);
@@ -182,6 +223,8 @@ const Index = () => {
   const geoDataRef = useRef(geoData);
   const darkRef = useRef(theme === 'dark');
   const displayedRunsRef = useRef<Activity[]>(runs);
+  // Precompute the feature list for the current animation so each tick slices cleanly
+  const animationFeaturesRef = useRef<FeatureCollection['features']>([]);
   useEffect(() => {
     geoDataRef.current = geoData;
     darkRef.current = theme === 'dark';
@@ -200,8 +243,10 @@ const Index = () => {
 
       const sliceNum = sliceSizeFor(runsNum);
       const nextIndex = Math.min(currentAnimationIndex + sliceNum, runsNum);
-      const tempRuns = animationRuns.slice(0, nextIndex);
-      setAnimatedGeoData(geoJsonForRuns(tempRuns, darkRef.current));
+      setAnimatedGeoData({
+        type: 'FeatureCollection',
+        features: animationFeaturesRef.current.slice(0, nextIndex),
+      });
       setCurrentAnimationIndex(nextIndex);
 
       if (nextIndex >= runsNum) {
@@ -217,20 +262,25 @@ const Index = () => {
     if (runsToAnimate.length === 0) {
       setIsAnimating(false);
       setAnimationRuns([]);
+      animationFeaturesRef.current = [];
       setCurrentAnimationIndex(0);
       setAnimatedGeoData(geoDataRef.current);
       return;
     }
 
+    const fullGeo = geoJsonForRuns(runsToAnimate, darkRef.current);
+    animationFeaturesRef.current = fullGeo.features;
+    const totalFeatures = fullGeo.features.length;
     const sliceNum = Math.min(
       sliceSizeFor(runsToAnimate.length),
       runsToAnimate.length
     );
     setAnimationRuns(runsToAnimate);
     setCurrentAnimationIndex(sliceNum);
-    setAnimatedGeoData(
-      geoJsonForRuns(runsToAnimate.slice(0, sliceNum), darkRef.current)
-    );
+    setAnimatedGeoData({
+      type: 'FeatureCollection',
+      features: fullGeo.features.slice(0, Math.min(sliceNum, totalFeatures)),
+    });
     setIsAnimating(true);
   }, []);
 
@@ -241,34 +291,120 @@ const Index = () => {
 
   useEffect(() => stopTour, [stopTour]);
 
+  const chainViewForStops = useCallback(
+    (stops: CityClusterGroup[], count: number): IViewState => {
+      const subset = stops.slice(0, count);
+      const lngs = subset.map((s) => s.center[0]);
+      const lats = subset.map((s) => s.center[1]);
+      const container = document.querySelector(
+        '#map-container .maplibregl-map, #map-container .mapboxgl-map'
+      ) as HTMLElement | null;
+      const fit = new WebMercatorViewport({
+        width: container?.clientWidth || 900,
+        height: container?.clientHeight || 520,
+      }).fitBounds(
+        [
+          [Math.min(...lngs), Math.min(...lats)],
+          [Math.max(...lngs), Math.max(...lats)],
+        ],
+        {
+          padding: { top: 58, bottom: 76, left: 64, right: 64 },
+          maxZoom: 10.5,
+        }
+      );
+      return {
+        longitude: fit.longitude,
+        latitude: fit.latitude,
+        zoom: fit.zoom,
+      };
+    },
+    []
+  );
+
+  const showTourChain = useCallback(
+    (stops: CityClusterGroup[], count: number) => {
+      const chainRuns = stops.slice(0, count).flatMap((s) => s.trackRuns);
+      const connections: FeatureCollection = {
+        type: 'FeatureCollection',
+        features: stops.slice(0, count - 1).map((s, i) => ({
+          type: 'Feature',
+          properties: {
+            fromIndex: i,
+            toIndex: i + 1,
+          },
+          geometry: {
+            type: 'LineString',
+            coordinates: makeCurvedArc(s.center, stops[i + 1].center),
+          },
+        })),
+      };
+      displayedRunsRef.current = chainRuns;
+      setAnimationRuns(chainRuns);
+      setCurrentAnimationIndex(chainRuns.length);
+      setIsAnimating(false);
+      setDisableSingleRunAnimation(true);
+      setActiveTourCity(null);
+      setViewState(chainViewForStops(stops, count));
+      setAnimatedGeoData(geoJsonForRuns(chainRuns, darkRef.current));
+      setTourConnections(connections);
+      setTourBeacons(beaconsForStops(stops, 0, count));
+    },
+    [chainViewForStops]
+  );
+
+  const handleSelectTourStop = useCallback(
+    (stopIndex: number) => {
+      const stop = tourStopsRef.current[stopIndex];
+      if (!stop) return;
+      stopTour();
+      setActiveTourCity(stop.city);
+      setTourConnections(EMPTY_TOUR_CONNECTIONS);
+      setTourBeacons(EMPTY_TOUR_CONNECTIONS);
+      setDisableSingleRunAnimation(stop.trackRuns.length > 1);
+      displayedRunsRef.current = stop.trackRuns;
+      setAnimationRuns(stop.trackRuns);
+      setCurrentAnimationIndex(stop.trackRuns.length);
+      setIsAnimating(false);
+      setAnimatedGeoData(geoJsonForRuns(stop.trackRuns, darkRef.current));
+      setViewState({ ...stop.view });
+      const km =
+        stop.runs.reduce((sum, r) => sum + (r.distance || 0), 0) / 1000;
+      const kmStr =
+        km >= 100 ? Math.round(km).toLocaleString('en-US') : km.toFixed(1);
+      setTitle(
+        IS_CHINESE
+          ? `${stop.city} · ${stop.trackRuns.length} 条轨迹 (${kmStr} km)`
+          : `${stop.city} · ${stop.trackRuns.length} routes (${kmStr} km)`
+      );
+      if (stop.trackRuns.length === 1) {
+        setAnimationTrigger((prev) => prev + 1);
+      }
+    },
+    [stopTour]
+  );
+
+  const handleBackToTourOverview = useCallback(() => {
+    const stops = tourStopsRef.current;
+    if (stops.length < 2) return;
+    stopTour();
+    showTourChain(stops, stops.length);
+    setTitle(`${year} Year Running Heatmap`);
+  }, [stopTour, showTourChain, year]);
+
   const startClusterTour = useCallback(
     (stops: CityClusterGroup[]) => {
       stopTour();
+      tourStopsRef.current = stops;
+      setTourStops(
+        stops.map((s, idx) => ({
+          stopIndex: idx,
+          city: s.city,
+          km: s.runs.reduce((sum, r) => sum + (r.distance || 0), 0) / 1000,
+          runCount: s.runs.length,
+        }))
+      );
+      setActiveTourCity(null);
       setDisableSingleRunAnimation(true);
-
-      const chainViewFor = (count: number): IViewState => {
-        const subset = stops.slice(0, count);
-        const lngs = subset.map((s) => s.center[0]);
-        const lats = subset.map((s) => s.center[1]);
-        const container = document.querySelector(
-          '#map-container .mapboxgl-map'
-        ) as HTMLElement | null;
-        const fit = new WebMercatorViewport({
-          width: container?.clientWidth || 900,
-          height: container?.clientHeight || 520,
-        }).fitBounds(
-          [
-            [Math.min(...lngs), Math.min(...lats)],
-            [Math.max(...lngs), Math.max(...lats)],
-          ],
-          { padding: 95, maxZoom: 10.5 }
-        );
-        return {
-          longitude: fit.longitude,
-          latitude: fit.latitude,
-          zoom: fit.zoom,
-        };
-      };
 
       const applyCity = (index: number) => {
         const stop = stops[index];
@@ -283,31 +419,6 @@ const Index = () => {
         setTourBeacons(EMPTY_TOUR_CONNECTIONS);
       };
 
-      const applyChain = (count: number) => {
-        const chainRuns = stops
-          .slice(0, count)
-          .flatMap((s) => s.trackRuns);
-        const connections: FeatureCollection = {
-          type: 'FeatureCollection',
-          features: stops.slice(0, count - 1).map((s, i) => ({
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [s.center, stops[i + 1].center],
-            },
-          })),
-        };
-        displayedRunsRef.current = chainRuns;
-        setAnimationRuns(chainRuns);
-        setCurrentAnimationIndex(chainRuns.length);
-        setIsAnimating(false);
-        setViewState(chainViewFor(count));
-        setAnimatedGeoData(geoJsonForRuns(chainRuns, darkRef.current));
-        setTourConnections(connections);
-        setTourBeacons(beaconsForStops(stops, 0, count));
-      };
-
       const steps: { run: () => void; durationMs: number }[] = [];
       for (let i = 0; i < stops.length; i++) {
         steps.push({
@@ -317,13 +428,16 @@ const Index = () => {
         if (i + 2 <= stops.length) {
           const count = i + 2;
           steps.push({
-            run: () => applyChain(count),
+            run: () => showTourChain(stops, count),
             durationMs: 2000,
           });
         }
       }
       // Final resting view: the full 1-2-3-...-n chain with km labels and arrows
-      steps.push({ run: () => applyChain(stops.length), durationMs: 0 });
+      steps.push({
+        run: () => showTourChain(stops, stops.length),
+        durationMs: 0,
+      });
 
       const runStep = (index: number) => {
         if (index >= steps.length) return;
@@ -337,7 +451,7 @@ const Index = () => {
 
       runStep(0);
     },
-    [stopTour]
+    [stopTour, showTourChain]
   );
 
   const changeByItem = useCallback(
@@ -358,6 +472,9 @@ const Index = () => {
       selectedRunDateRef.current = null;
       setTourConnections(EMPTY_TOUR_CONNECTIONS);
       setTourBeacons(EMPTY_TOUR_CONNECTIONS);
+      setActiveTourCity(null);
+      setTourStops([]);
+      tourStopsRef.current = [];
       // Reset single run state when changing filters
       clearRunHash();
     },
@@ -447,6 +564,7 @@ const Index = () => {
 
       // Stop any existing animation
       setIsAnimating(false);
+      setActiveTourCity(null);
       setTourConnections(EMPTY_TOUR_CONNECTIONS);
       setTourBeacons(EMPTY_TOUR_CONNECTIONS);
 
@@ -539,6 +657,9 @@ const Index = () => {
         startClusterTour(clusters);
       } else {
         stopTour();
+        setTourStops([]);
+        tourStopsRef.current = [];
+        setActiveTourCity(null);
         setTourBeacons(EMPTY_TOUR_CONNECTIONS);
         setDisableSingleRunAnimation(false);
         if (runs.length <= 1) {
@@ -665,6 +786,10 @@ const Index = () => {
           overviewClusters={overviewClusters}
           tourConnections={tourConnections}
           tourBeacons={tourBeacons}
+          tourStops={tourStops}
+          activeTourCity={activeTourCity}
+          onSelectTourStop={handleSelectTourStop}
+          onBackToTourOverview={handleBackToTourOverview}
           disableSingleRunAnimation={disableSingleRunAnimation}
           onUserInteract={stopTour}
           setViewState={setViewState}

@@ -10,9 +10,13 @@ import {
 import type { CameraOptions, GeoJSONSource, MapEventType } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import * as polyline from '@mapbox/polyline';
 import type { Activity } from '../types';
 import { hasRoute, routeForActivity } from '../core/routeFallback';
+import {
+  decodePolylineOverview,
+  decodePolylineWithBBox,
+} from '../core/polyline';
+import { useActivityPolylinesReady } from '../hooks/useActivities';
 import { useLocale } from '../hooks/useLocale';
 import {
   clearBrandMapStyleCache,
@@ -34,10 +38,51 @@ export interface RouteMapProps {
 type RouteFeature = {
   type: 'Feature';
   properties: { type: string };
-  geometry: { type: 'LineString'; coordinates: number[][] };
+  geometry: { type: 'LineString'; coordinates: [number, number][] };
 };
 
-const routeCache = new WeakMap<Activity, RouteFeature[]>();
+interface CachedFeatureEntry {
+  feature: RouteFeature;
+  minLng: number;
+  minLat: number;
+  maxLng: number;
+  maxLat: number;
+}
+
+const fullFeatureCache = new WeakMap<Activity, CachedFeatureEntry | null>();
+const overviewFeatureCache = new WeakMap<Activity, CachedFeatureEntry | null>();
+
+function getRouteEntry(
+  activity: Activity,
+  overview: boolean
+): CachedFeatureEntry | null {
+  if (!activity.summary_polyline) return null;
+  const cache = overview ? overviewFeatureCache : fullFeatureCache;
+  const cached = cache.get(activity);
+  if (cached !== undefined) return cached;
+
+  const decoded = overview
+    ? decodePolylineOverview(activity.summary_polyline)
+    : decodePolylineWithBBox(activity.summary_polyline);
+  if (!decoded) {
+    cache.set(activity, null);
+    return null;
+  }
+
+  const entry: CachedFeatureEntry = {
+    feature: {
+      type: 'Feature',
+      properties: { type: activity.type },
+      geometry: { type: 'LineString', coordinates: decoded.coords },
+    },
+    minLng: decoded.minLng,
+    minLat: decoded.minLat,
+    maxLng: decoded.maxLng,
+    maxLat: decoded.maxLat,
+  };
+  cache.set(activity, entry);
+  return entry;
+}
 
 export function RouteMapCanvas({
   activities,
@@ -48,12 +93,14 @@ export function RouteMapCanvas({
 }: RouteMapProps) {
   const { locale } = useLocale();
   const zh = locale === 'zh';
+  const polylinesReady = useActivityPolylinesReady();
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const styleReadyRef = useRef(false);
   const cameraRef = useRef<CameraOptions | null>(null);
   const fittedRef = useRef<unknown>(null);
+  const lastUploadedRoutesRef = useRef<unknown>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(
     'loading'
   );
@@ -61,68 +108,60 @@ export function RouteMapCanvas({
   const brandStyle = useBrandMapStyle(dark !== false, retry);
   const style = useMemo(
     () =>
-      (brandStyle ??
-        fallbackBrandMapStyle(
-          dark !== false
-        )) as import('maplibre-gl').StyleSpecification,
+      (brandStyle ?? fallbackBrandMapStyle(dark !== false)) as Parameters<
+        MapLibreMap['setStyle']
+      >[0],
     [brandStyle, dark]
   );
 
   const displayActivity = useMemo(
     () =>
-      selectedActivity
+      selectedActivity && polylinesReady
         ? routeForActivity(selectedActivity, allActivities)
         : null,
-    [selectedActivity, allActivities]
+    [selectedActivity, allActivities, polylinesReady]
   );
   const fallbackActivity =
-    selectedActivity && !hasRoute(selectedActivity) ? displayActivity : null;
+    selectedActivity && polylinesReady && !hasRoute(selectedActivity)
+      ? displayActivity
+      : null;
 
-  const routes = useMemo(() => {
-    const items = selectedActivity
+  // Build GeoJSON features + fast O(routes) bounds from pre-cached 4-number bboxes
+  const { routes, routeBounds } = useMemo(() => {
+    if (!polylinesReady) {
+      return { routes: [] as RouteFeature[], routeBounds: new LngLatBounds() };
+    }
+    const isSingle = Boolean(selectedActivity);
+    const items = isSingle
       ? displayActivity
         ? [displayActivity]
         : []
       : activities;
-    return items.flatMap((activity) => {
-      const cached = routeCache.get(activity);
-      if (cached) return cached;
-      if (!activity.summary_polyline) return [];
-      try {
-        const coordinates = polyline
-          .decode(activity.summary_polyline)
-          .map(([lat, lng]) => [lng, lat])
-          .filter(
-            ([lng, lat]) =>
-              Number.isFinite(lng) &&
-              Number.isFinite(lat) &&
-              Math.abs(lng) <= 180 &&
-              Math.abs(lat) <= 90
-          );
-        if (coordinates.length < 2) return [];
-        const features: RouteFeature[] = [
-          {
-            type: 'Feature',
-            properties: { type: activity.type },
-            geometry: { type: 'LineString', coordinates },
-          },
-        ];
-        routeCache.set(activity, features);
-        return features;
-      } catch {
-        return [];
-      }
-    });
-  }, [activities, selectedActivity, displayActivity]);
+    const useOverview = !isSingle && items.length > 20;
 
-  const routeBounds = useMemo(() => {
-    const bounds = new LngLatBounds();
-    for (const route of routes) {
-      for (const coord of route.geometry.coordinates)
-        bounds.extend(coord as [number, number]);
+    const features: RouteFeature[] = [];
+    let minLng = Infinity;
+    let minLat = Infinity;
+    let maxLng = -Infinity;
+    let maxLat = -Infinity;
+
+    for (let i = 0; i < items.length; i++) {
+      const entry = getRouteEntry(items[i], useOverview);
+      if (!entry) continue;
+      features.push(entry.feature);
+      if (entry.minLng < minLng) minLng = entry.minLng;
+      if (entry.minLat < minLat) minLat = entry.minLat;
+      if (entry.maxLng > maxLng) maxLng = entry.maxLng;
+      if (entry.maxLat > maxLat) maxLat = entry.maxLat;
     }
-    return bounds;
-  }, [routes]);
+
+    const bounds =
+      features.length > 0 && Number.isFinite(minLng)
+        ? new LngLatBounds([minLng, minLat], [maxLng, maxLat])
+        : new LngLatBounds();
+
+    return { routes: features, routeBounds: bounds };
+  }, [activities, selectedActivity, displayActivity, polylinesReady]);
 
   const fitRoutes = useCallback(() => {
     const map = mapRef.current;
@@ -139,7 +178,6 @@ export function RouteMapCanvas({
   const drawRoutes = useCallback(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
-    const data = { type: 'FeatureCollection' as const, features: routes };
     const lineColor: Parameters<MapLibreMap['setPaintProperty']>[2] = [
       'match',
       ['get', 'type'],
@@ -154,9 +192,20 @@ export function RouteMapCanvas({
       dark === false ? '#64748b' : '#4dd2ff',
     ];
     const source = map.getSource('routes') as GeoJSONSource | undefined;
-    if (source) source.setData(data);
-    else {
-      map.addSource('routes', { type: 'geojson', data });
+    if (source) {
+      if (lastUploadedRoutesRef.current !== routes) {
+        source.setData({
+          type: 'FeatureCollection' as const,
+          features: routes,
+        });
+        lastUploadedRoutesRef.current = routes;
+      }
+    } else {
+      map.addSource('routes', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection' as const, features: routes },
+      });
+      lastUploadedRoutesRef.current = routes;
       map.addLayer({
         id: 'routes',
         type: 'line',
@@ -172,7 +221,7 @@ export function RouteMapCanvas({
       'line-opacity',
       selectedActivity ? 1 : dark === false ? 0.85 : 0.7
     );
-    if (fittedRef.current !== routes) {
+    if (fittedRef.current !== routes && routes.length > 0) {
       fittedRef.current = routes;
       fitRoutes();
     }
@@ -220,6 +269,7 @@ export function RouteMapCanvas({
       observer.disconnect();
       map.remove();
       mapRef.current = null;
+      lastUploadedRoutesRef.current = null;
     };
   }, [zh]);
 
@@ -230,8 +280,6 @@ export function RouteMapCanvas({
     let timer = 0;
     const isNonFatalError = (event: MapEventType['error']) => {
       const message = String(event.error?.message ?? '');
-      // CARTO references Montserrat italic fontstacks that return 404; missing glyphs,
-      // sprite decode races, and individual tile errors don't break the basemap itself.
       return (
         Boolean(
           (event as MapEventType['error'] & { sourceId?: string }).sourceId
@@ -260,6 +308,7 @@ export function RouteMapCanvas({
     map.on('style.load', onStyleLoad);
     map.on('styledataloading', onLoading);
     styleReadyRef.current = false;
+    lastUploadedRoutesRef.current = null;
     map.setStyle(style, {
       diff: false,
       localIdeographFontFamily: 'sans-serif',
@@ -331,7 +380,11 @@ export function RouteMapCanvas({
           >
             {selectedActivity
               ? `${selectedActivity.name} · ${(selectedActivity.distance / 1000).toFixed(1)} km`
-              : `${routes.length.toLocaleString()} ${zh ? '条轨迹' : 'routes'}`}
+              : polylinesReady
+                ? `${routes.length.toLocaleString()} ${zh ? '条轨迹' : 'routes'}`
+                : zh
+                  ? '正在加载轨迹…'
+                  : 'Loading routes…'}
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -368,7 +421,7 @@ export function RouteMapCanvas({
       )}
       <div className="route-map-body">
         <div ref={containerRef} className="h-full w-full" />
-        {!routes.length && (
+        {polylinesReady && !routes.length && (
           <div className="route-map-empty" role="status">
             {zh
               ? selectedActivity

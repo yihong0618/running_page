@@ -1,11 +1,13 @@
 import { memo } from 'react';
 import type { Activity, SportFilter } from '../types';
 import { useLocale } from '../hooks/useLocale';
+import { formatDistance } from '../hooks/useActivities';
 import {
-  formatDistance,
-  parseMovingTime,
-  extractProvince,
-} from '../hooks/useActivities';
+  getActivityIndex,
+  parseDay,
+  parseMonth,
+  parseYear,
+} from '../core/activityIndex';
 import { AVATAR } from '../config';
 
 interface ProfileCardProps {
@@ -13,77 +15,50 @@ interface ProfileCardProps {
   filter?: SportFilter;
 }
 
+const EN_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 export const ProfileCard = memo(function ProfileCard({
   activities,
   filter = 'all',
 }: ProfileCardProps) {
   const { t, locale } = useLocale();
-
-  // Filter activities by sport type for distance/count/time
-  const filteredActivities =
-    filter === 'all' ? activities : activities.filter((a) => a.type === filter);
-
-  const totalDistance = filteredActivities.reduce((s, a) => s + a.distance, 0);
-  const totalCount = filteredActivities.length;
-  const totalSeconds = filteredActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-
-  const allDates = activities.map((a) =>
-    new Date(a.start_date_local).getFullYear()
-  );
-  const yearsActive =
-    allDates.length > 0 ? Math.max(...allDates) - Math.min(...allDates) + 1 : 0;
-
-  // Countries and provinces — use shared extractProvince for consistency with ChinaMap
-  const countries = new Set<string>();
-  const provinces = new Set<string>();
-  for (const a of activities) {
-    const loc = a.location_country;
-    if (!loc || loc === 'None') continue;
-    // Detect country
-    if (loc.startsWith('{')) {
-      try {
-        const d = JSON.parse(loc.replace(/'/g, '"').replace(/None/g, 'null'));
-        if (d.country) countries.add(d.country);
-      } catch {
-        /* ignore */
-      }
-    } else if (loc.includes('泰国')) {
-      countries.add('泰国');
-    } else if (loc.includes('日本')) {
-      countries.add('日本');
-    } else {
-      countries.add('中国');
-    }
-    // Province — use shared logic (China-only)
-    const p = extractProvince(loc);
-    if (p) provinces.add(p);
-  }
+  const idx = getActivityIndex(activities);
+  const stats = idx.profileByFilter.get(filter) ?? {
+    totalDistance: 0,
+    totalCount: 0,
+    totalSeconds: 0,
+    yearsActive: idx.yearsActive,
+    countryCount: idx.countryCount,
+    provinceCount: idx.provinceCount,
+    latest: idx.latest,
+  };
 
   const formatHours = (secs: number) => `${(secs / 3600).toFixed(1)}h`;
 
-  const latest =
-    activities.length > 0
-      ? [...activities].sort(
-          (a, b) =>
-            new Date(b.start_date_local).getTime() -
-            new Date(a.start_date_local).getTime()
-        )[0]
-      : null;
-
   const formatDate = (dateStr: string) => {
-    const d = new Date(dateStr);
+    const y = parseYear(dateStr);
+    const m0 = parseMonth(dateStr);
+    const d = parseDay(dateStr);
     if (locale === 'zh') {
-      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+      return `${y}年${m0 + 1}月${d}日`;
     }
-    return d.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
+    return `${EN_MONTHS[m0]} ${d}, ${y}`;
   };
+
+  const latest = stats.latest;
 
   return (
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-5 hover:border-[var(--color-accent)]/30 hover:bg-[var(--color-accent)]/5 hover:shadow-[var(--color-accent)]/5 hover:shadow-lg">
@@ -94,6 +69,8 @@ export const ProfileCard = memo(function ProfileCard({
             <img
               src={AVATAR}
               alt="avatar"
+              loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover"
             />
           ) : (
@@ -116,7 +93,7 @@ export const ProfileCard = memo(function ProfileCard({
         </div>
         <div className="flex-1 text-center">
           <p className="font-mono text-3xl font-bold">
-            {formatDistance(totalDistance)}
+            {formatDistance(stats.totalDistance)}
             <span className="ml-1 text-base font-normal text-[var(--color-muted)]">
               km
             </span>
@@ -135,7 +112,7 @@ export const ProfileCard = memo(function ProfileCard({
                 d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
               />
             </svg>
-            {countries.size} {t('countries')} ·
+            {stats.countryCount} {t('countries')} ·
             <svg
               className="h-3.5 w-3.5"
               fill="none"
@@ -154,7 +131,7 @@ export const ProfileCard = memo(function ProfileCard({
                 d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"
               />
             </svg>
-            {provinces.size} {t('provinces')}
+            {stats.provinceCount} {t('provinces')}
           </p>
         </div>
       </div>
@@ -178,7 +155,9 @@ export const ProfileCard = memo(function ProfileCard({
             </svg>
             {t('activities')}
           </p>
-          <p className="text-lg font-bold">{totalCount.toLocaleString()}</p>
+          <p className="text-lg font-bold">
+            {stats.totalCount.toLocaleString()}
+          </p>
         </div>
         <div className="border-x border-[var(--color-border)]">
           <p className="flex items-center justify-center gap-1 text-xs text-[var(--color-muted)]">
@@ -197,7 +176,7 @@ export const ProfileCard = memo(function ProfileCard({
             </svg>
             {t('years')}
           </p>
-          <p className="text-lg font-bold">{yearsActive}</p>
+          <p className="text-lg font-bold">{stats.yearsActive}</p>
         </div>
         <div>
           <p className="flex items-center justify-center gap-1 text-xs text-[var(--color-muted)]">
@@ -216,7 +195,7 @@ export const ProfileCard = memo(function ProfileCard({
             </svg>
             {locale === 'zh' ? '时间' : 'Time'}
           </p>
-          <p className="text-lg font-bold">{formatHours(totalSeconds)}</p>
+          <p className="text-lg font-bold">{formatHours(stats.totalSeconds)}</p>
         </div>
       </div>
 

@@ -5,19 +5,21 @@ import React, {
   useEffect,
   useMemo,
 } from 'react';
+import { setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import Map, {
   Layer,
   Source,
   FullscreenControl,
   NavigationControl,
-  MapRef,
-  MapInstance,
-} from 'react-map-gl/mapbox';
+  type MapRef,
+  type MapInstance,
+} from 'react-map-gl/maplibre';
 import useActivities from '../../hooks/useActivities';
 import {
   IS_CHINESE,
   ROAD_LABEL_DISPLAY,
-  MAPBOX_TOKEN,
   PROVINCE_FILL_COLOR,
   COUNTRY_FILL_COLOR,
   MAP_HEIGHT,
@@ -43,9 +45,10 @@ import styles from './style.module.css';
 import type { FeatureCollection } from 'geojson';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { RPGeometry } from '../../static/run_countries';
-import './mapbox.css';
 import LightsControl from './LightsControl';
 import { useTheme } from '../../hooks/useTheme';
+
+setWorkerUrl(maplibreWorkerUrl);
 
 const KEEP_WHEN_LIGHTS_OFF = [
   'background',
@@ -55,47 +58,35 @@ const KEEP_WHEN_LIGHTS_OFF = [
   'countries',
   'overview-clusters-halo',
   'overview-clusters-dot',
+  'tour-connections-glow',
   'tour-connections',
-  'tour-connection-arrows',
 ];
 
 const CLUSTER_LAYER_IDS = ['overview-clusters-dot', 'overview-clusters-halo'];
+
+export interface TourStopSummary {
+  stopIndex: number;
+  city: string;
+  km: number;
+  runCount: number;
+}
 
 interface TourLabelPoint {
   x: number;
   y: number;
   order: number;
+  stopIndex: number;
   city: string;
+  km: number;
   kmLabel: string | null;
+  runCount: number;
+  dotRadius: number;
 }
 
-const CARD_W = 124;
-const CARD_H = 48;
-
-const LABEL_OFFSETS: [number, number][] = [
-  [108, -46],
-  [-108, -46],
-  [108, 54],
-  [-108, 54],
-  [126, 2],
-  [-126, 2],
-  [10, -82],
-  [10, 88],
-  [172, -62],
-  [-172, -62],
-  [172, 78],
-  [-172, 78],
-  [190, 4],
-  [-190, 4],
-  [8, -140],
-  [8, 146],
-  [235, -80],
-  [-235, -80],
-  [235, 95],
-  [-235, 95],
-  [255, 0],
-  [-255, 0],
-];
+const formatKmCompact = (km: number): string =>
+  km >= 100
+    ? `${Math.round(km).toLocaleString('en-US')} km`
+    : `${km.toFixed(1)} km`;
 
 const overlapArea = (
   ax1: number,
@@ -106,65 +97,146 @@ const overlapArea = (
   by1: number,
   bx2: number,
   by2: number
-) => Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1)) * Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+) =>
+  Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1)) *
+  Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
 
-const layoutTourLabels = (
+const estimateTextWidth = (text: string, charPx: number) => {
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    w += text.charCodeAt(i) > 127 ? charPx * 1.15 : charPx * 0.62;
+  }
+  return w;
+};
+
+interface PlacedCompactLabel {
+  pt: TourLabelPoint;
+  showLabel: boolean;
+  lx: number;
+  ly: number;
+  labelW: number;
+  labelH: number;
+}
+
+/**
+ * Places tight, zero-leader-line cartographic labels directly beside dots.
+ * Prioritizes major cities by distance; crowded neighbors omit static text
+ * (remaining clean glowing beacons with full hover popover + bottom dock).
+ */
+const layoutCompactMapLabels = (
   points: TourLabelPoint[],
   width: number,
-  height: number
-) => {
-  const placed: {
-    lx: number;
-    ly: number;
-    pt: TourLabelPoint;
-  }[] = [];
-  const rects: [number, number, number, number][] = [];
+  height: number,
+  sparseMode: boolean
+): PlacedCompactLabel[] => {
+  const placedRects: [number, number, number, number][] = [];
+  const resultMap = new Map<number, PlacedCompactLabel>();
 
-  for (const pt of points) {
-    let best: { lx: number; ly: number } | null = null;
-    let bestScore = Infinity;
+  // Prioritize larger-distance cities first so key hubs always get crisp labels
+  const byPriority = [...points].sort((a, b) => b.km - a.km);
 
-    for (const [dx, dy] of LABEL_OFFSETS) {
-      const lx = pt.x + dx;
-      const ly = pt.y + dy;
-      const x1 = lx - CARD_W / 2;
-      const y1 = ly - CARD_H / 2;
-      const x2 = x1 + CARD_W;
-      const y2 = y1 + CARD_H;
+  for (const pt of byPriority) {
+    const text =
+      sparseMode && pt.kmLabel ? `${pt.city} · ${pt.kmLabel}` : pt.city;
+    const labelW = Math.ceil(
+      estimateTextWidth(text, sparseMode ? 11 : 11) + (sparseMode ? 18 : 8)
+    );
+    const labelH = sparseMode ? 24 : 18;
+    const gap = pt.dotRadius + (sparseMode ? 8 : 6);
 
-      let score = 0;
-      for (const r of rects) {
-        score +=
-          overlapArea(x1 - 10, y1 - 8, x2 + 10, y2 + 8, ...r) * 10;
+    // Tight 8-direction compass candidates directly adjacent to the dot
+    const candidates: [number, number][] = [
+      [pt.x + gap + labelW / 2, pt.y], // E
+      [pt.x - gap - labelW / 2, pt.y], // W
+      [pt.x, pt.y - gap - labelH / 2], // N
+      [pt.x, pt.y + gap + labelH / 2], // S
+      [pt.x + gap + labelW * 0.42, pt.y - gap - labelH * 0.35], // NE
+      [pt.x - gap - labelW * 0.42, pt.y - gap - labelH * 0.35], // NW
+      [pt.x + gap + labelW * 0.42, pt.y + gap + labelH * 0.35], // SE
+      [pt.x - gap - labelW * 0.42, pt.y + gap + labelH * 0.35], // SW
+    ];
+
+    let chosen: { lx: number; ly: number } | null = null;
+    for (const [lx, ly] of candidates) {
+      const x1 = lx - labelW / 2;
+      const y1 = ly - labelH / 2;
+      const x2 = lx + labelW / 2;
+      const y2 = ly + labelH / 2;
+
+      // Stay well clear of top year bar (48px) and bottom city dock (58px)
+      if (x1 < 10 || x2 > width - 44 || y1 < 48 || y2 > height - 60) continue;
+
+      let collides = false;
+      for (const r of placedRects) {
+        if (overlapArea(x1 - 5, y1 - 4, x2 + 5, y2 + 4, ...r) > 0) {
+          collides = true;
+          break;
+        }
       }
+      if (collides) continue;
+
       for (const other of points) {
-        // Keep labels clear of other city dots
-        score +=
-          overlapArea(x1 - 6, y1 - 6, x2 + 6, y2 + 6, other.x - 14, other.y - 14, other.x + 14, other.y + 14) * 5;
+        const pad = other.dotRadius + 5;
+        if (
+          overlapArea(
+            x1 - 2,
+            y1 - 2,
+            x2 + 2,
+            y2 + 2,
+            other.x - pad,
+            other.y - pad,
+            other.x + pad,
+            other.y + pad
+          ) > 0
+        ) {
+          collides = true;
+          break;
+        }
       }
-      // Keep cards inside viewport bounds
-      if (x1 < 10) score += (10 - x1) * 80;
-      if (y1 < 44) score += (44 - y1) * 80;
-      if (x2 > width - 10) score += (x2 - (width - 10)) * 80;
-      if (y2 > height - 10) score += (y2 - (height - 10)) * 80;
-
-      if (score < bestScore) {
-        bestScore = score;
-        best = { lx, ly };
+      if (!collides) {
+        chosen = { lx, ly };
+        break;
       }
     }
 
-    const chosen = best ?? { lx: pt.x + 110, ly: pt.y - 50 };
-    placed.push({ ...chosen, pt });
-    rects.push([
-      chosen.lx - CARD_W / 2,
-      chosen.ly - CARD_H / 2,
-      chosen.lx + CARD_W / 2,
-      chosen.ly + CARD_H / 2,
-    ]);
+    if (chosen) {
+      placedRects.push([
+        chosen.lx - labelW / 2,
+        chosen.ly - labelH / 2,
+        chosen.lx + labelW / 2,
+        chosen.ly + labelH / 2,
+      ]);
+      resultMap.set(pt.stopIndex, {
+        pt,
+        showLabel: true,
+        lx: chosen.lx,
+        ly: chosen.ly,
+        labelW,
+        labelH,
+      });
+    } else {
+      resultMap.set(pt.stopIndex, {
+        pt,
+        showLabel: false,
+        lx: pt.x,
+        ly: pt.y,
+        labelW,
+        labelH,
+      });
+    }
   }
 
-  return placed;
+  return points.map(
+    (pt) =>
+      resultMap.get(pt.stopIndex) ?? {
+        pt,
+        showLabel: false,
+        lx: pt.x,
+        ly: pt.y,
+        labelW: 0,
+        labelH: 0,
+      }
+  );
 };
 
 const CUSTOM_LAYER_IDS = new Set(KEEP_WHEN_LIGHTS_OFF);
@@ -178,6 +250,10 @@ interface IRunMapProps {
   overviewClusters?: FeatureCollection;
   tourConnections?: FeatureCollection;
   tourBeacons?: FeatureCollection;
+  tourStops?: TourStopSummary[];
+  activeTourCity?: string | null;
+  onSelectTourStop?: (_stopIndex: number) => void;
+  onBackToTourOverview?: () => void;
   disableSingleRunAnimation?: boolean;
   onUserInteract?: () => void;
   thisYear: string;
@@ -199,6 +275,10 @@ const RunMap = ({
   overviewClusters,
   tourConnections,
   tourBeacons,
+  tourStops = [],
+  activeTourCity,
+  onSelectTourStop,
+  onBackToTourOverview,
   disableSingleRunAnimation = false,
   onUserInteract,
   thisYear,
@@ -211,6 +291,7 @@ const RunMap = ({
     useState<FeatureCollection<RPGeometry> | null>(null);
   const isLoadingMapDataRef = useRef(false);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [hoveredStopIndex, setHoveredStopIndex] = useState<number | null>(null);
 
   const { theme } = useTheme();
   const brandMapStyle = useBrandMapStyle(theme === 'dark');
@@ -224,49 +305,9 @@ const RunMap = ({
   const singleRunColor =
     theme === 'dark' ? SINGLE_RUN_COLOR_DARK : SINGLE_RUN_COLOR_LIGHT;
 
-  // Register a custom directional arrow icon for tour connection lines
-  useEffect(() => {
-    const map = mapRef.current?.getMap();
-    if (!map) return;
-
-    const ensureArrow = () => {
-      if (map.hasImage('tour-direction-arrow')) return;
-      const size = 48;
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.beginPath();
-      ctx.moveTo(11, 8);
-      ctx.lineTo(39, 24);
-      ctx.lineTo(11, 40);
-      ctx.closePath();
-      ctx.fillStyle = singleRunColor;
-      ctx.fill();
-      ctx.lineWidth = 4;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = theme === 'dark' ? '#171717' : '#ffffff';
-      ctx.stroke();
-      map.addImage('tour-direction-arrow', ctx.getImageData(0, 0, size, size), {
-        pixelRatio: 2,
-      });
-    };
-
-    ensureArrow();
-    map.on('style.load', ensureArrow);
-    return () => {
-      map.off('style.load', ensureArrow);
-    };
-  }, [mapRef, mapStyle, singleRunColor, theme]);
-
-  // Mapbox GL JS requires a token even when using other vendors
-  // Always use the MAPBOX_TOKEN from const.ts (user may have set their own token)
-  const mapboxAccessToken = MAPBOX_TOKEN;
-
   /**
    * Toggle visibility of map layers based on lights setting
-   * @param map - The Mapbox map instance
+   * @param map - The MapLibre map instance
    * @param nextLights - Whether lights are on or off
    */
   const switchLayerVisibility = useCallback(
@@ -333,10 +374,25 @@ const RunMap = ({
       let tileErrorCount = 0;
       const MAX_TILE_ERRORS = 10;
 
-      const handleStyleError = (e: { error?: Error; sourceId?: string }) => {
+      const handleStyleError = (e: {
+        error?: { message?: string };
+        sourceId?: string;
+      }) => {
         const message = String(e.error?.message ?? '');
+        if (e.sourceId) {
+          tileErrorCount++;
+          if (tileErrorCount === MAX_TILE_ERRORS) {
+            console.error(
+              `❌ ${MAX_TILE_ERRORS}+ tile loading errors detected`
+            );
+            console.warn('⚠️ Map tiles are not loading properly.');
+            console.info(
+              '💡 Try switching to a different provider in src/utils/const.ts'
+            );
+          }
+          return;
+        }
         if (
-          e.sourceId ||
           /fonts\/|glyph|Could not load image|sprite|iconset/i.test(message)
         ) {
           return;
@@ -347,25 +403,11 @@ const RunMap = ({
         );
       };
 
-      const handleTileError = () => {
-        tileErrorCount++;
-
-        if (tileErrorCount === MAX_TILE_ERRORS) {
-          console.error(`❌ ${MAX_TILE_ERRORS}+ tile loading errors detected`);
-          console.warn('⚠️ Map tiles are not loading properly.');
-          console.info(
-            '💡 Try switching to a different provider in src/utils/const.ts'
-          );
-        }
-      };
-
       map.on('error', handleStyleError);
-      map.on('tileerror', handleTileError);
 
       // Cleanup
       return () => {
         map.off('error', handleStyleError);
-        map.off('tileerror', handleTileError);
       };
     }
   }, [mapRef]);
@@ -394,21 +436,40 @@ const RunMap = ({
     if (map) switchLayerVisibility(map, lights);
   }, [lights, switchLayerVisibility]);
 
-  const [resizeTick, setResizeTick] = useState(0);
+  const mapWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [mapSize, setMapSize] = useState<{ width: number; height: number }>({
+    width: 900,
+    height: 520,
+  });
   useEffect(() => {
-    const onResize = () => setResizeTick((t) => t + 1);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const updateSize = () => {
+      const el = mapWrapperRef.current;
+      if (!el) return;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setMapSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
+      }
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    const el = mapWrapperRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateSize);
+      observer.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', updateSize);
+      observer?.disconnect();
+    };
   }, []);
 
   const tourLabelLayout = useMemo(() => {
-    void resizeTick;
     if (!tourBeacons || tourBeacons.features.length === 0) return [];
-    const mapContainer = document.querySelector(
-      '#map-container .mapboxgl-map'
-    ) as HTMLElement | null;
-    const width = mapContainer?.clientWidth || 900;
-    const height = mapContainer?.clientHeight || 520;
+    const { width, height } = mapSize;
     const viewport = new WebMercatorViewport({
       width,
       height,
@@ -422,21 +483,43 @@ const RunMap = ({
       const [lng, lat] = f.geometry.coordinates as number[];
       if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
       const [x, y] = viewport.project([lng, lat]);
-      const km = typeof f.properties?.km === 'number' ? f.properties.km : null;
+      const km = typeof f.properties?.km === 'number' ? f.properties.km : 0;
+      const runCount =
+        typeof f.properties?.runCount === 'number' ? f.properties.runCount : 0;
+      const dotRadius = Math.max(
+        4.5,
+        Math.min(7.5, 4 + Math.log10(Math.max(1, km)) * 0.85)
+      );
       pts.push({
         x,
         y,
         order: Number(f.properties?.order ?? i + 1),
+        stopIndex: Number(f.properties?.stopIndex ?? i),
         city: String(f.properties?.city ?? ''),
-        kmLabel:
-          km === null
-            ? null
-            : `${km >= 100 ? Math.round(km).toLocaleString('en-US') : km.toFixed(1)} km`,
+        km,
+        kmLabel: km > 0 ? formatKmCompact(km) : null,
+        runCount,
+        dotRadius,
       });
     }
     pts.sort((a, b) => a.order - b.order);
-    return layoutTourLabels(pts, width, height);
-  }, [tourBeacons, viewState, resizeTick]);
+    const sparseMode = pts.length <= 4;
+    return layoutCompactMapLabels(pts, width, height, sparseMode);
+  }, [tourBeacons, viewState, mapSize]);
+
+  const sortedTourStops = useMemo(
+    () => [...tourStops].sort((a, b) => b.km - a.km),
+    [tourStops]
+  );
+
+  const hoveredBeacon = useMemo(
+    () =>
+      hoveredStopIndex === null
+        ? null
+        : (tourLabelLayout.find((l) => l.pt.stopIndex === hoveredStopIndex) ??
+          null),
+    [tourLabelLayout, hoveredStopIndex]
+  );
 
   const isBigMap = (viewState.zoom ?? 0) <= 3;
 
@@ -504,11 +587,20 @@ const RunMap = ({
     [setViewState]
   );
 
-  const style: React.CSSProperties = useMemo(
+  const wrapperStyle: React.CSSProperties = useMemo(
     () => ({
+      position: 'relative',
       width: '100%',
       height: MAP_HEIGHT,
       maxWidth: '100%', // Prevent overflow on mobile
+    }),
+    []
+  );
+
+  const style: React.CSSProperties = useMemo(
+    () => ({
+      width: '100%',
+      height: '100%',
     }),
     []
   );
@@ -585,9 +677,25 @@ const RunMap = ({
 
   const handleMapClick = useCallback(
     (event: {
+      point?: { x: number; y: number };
       features?: { geometry?: { type?: string; coordinates?: unknown } }[];
     }) => {
       if (!isSingleRun) {
+        if (onSelectTourStop && tourLabelLayout.length > 0 && event.point) {
+          let bestStopIndex: number | null = null;
+          let bestDist = 32;
+          for (const { pt } of tourLabelLayout) {
+            const d = Math.hypot(event.point.x - pt.x, event.point.y - pt.y);
+            if (d <= bestDist) {
+              bestDist = d;
+              bestStopIndex = pt.stopIndex;
+            }
+          }
+          if (bestStopIndex !== null) {
+            onSelectTourStop(bestStopIndex);
+            return;
+          }
+        }
         const coords = event.features?.[0]?.geometry?.coordinates;
         if (
           Array.isArray(coords) &&
@@ -605,83 +713,299 @@ const RunMap = ({
       }
       startRouteAnimation();
     },
-    [isSingleRun, startRouteAnimation, onUserInteract]
+    [
+      isSingleRun,
+      startRouteAnimation,
+      onUserInteract,
+      onSelectTourStop,
+      tourLabelLayout,
+    ]
   );
 
   return (
-    <Map
-      {...viewState}
-      onMove={onMove}
-      onClick={handleMapClick}
-      onDragStart={onUserInteract}
-      onWheel={onUserInteract}
-      interactiveLayerIds={isSingleRun ? [] : CLUSTER_LAYER_IDS}
-      style={style}
-      mapStyle={mapStyle}
-      ref={mapRef}
-      cooperativeGestures={isTouchDevice()}
-      mapboxAccessToken={mapboxAccessToken}
-      localIdeographFontFamily="sans-serif"
-    >
-      {mapError && (
-        <div className={styles.mapErrorNotification}>
-          <span>⚠️ {mapError}</span>
-          <button type="button" onClick={() => window.location.reload()}>
-            Reload Page
-          </button>
-          <a
-            href="https://github.com/yihong0618/running_page#map-tiles-customization"
-            target="_blank"
-            rel="noopener noreferrer"
+    <div ref={mapWrapperRef} style={wrapperStyle}>
+      <Map
+        {...viewState}
+        onMove={onMove}
+        onClick={handleMapClick}
+        onDragStart={onUserInteract}
+        onWheel={onUserInteract}
+        interactiveLayerIds={isSingleRun ? [] : CLUSTER_LAYER_IDS}
+        style={style}
+        mapStyle={mapStyle}
+        ref={mapRef}
+        cooperativeGestures={isTouchDevice()}
+        localIdeographFontFamily="sans-serif"
+      >
+        {mapError && (
+          <div className={styles.mapErrorNotification}>
+            <span>⚠️ {mapError}</span>
+            <button type="button" onClick={() => window.location.reload()}>
+              Reload Page
+            </button>
+            <a
+              href="https://github.com/yihong0618/running_page#map-tiles-customization"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Troubleshooting Guide
+            </a>
+          </div>
+        )}
+        <RunMapButtons changeYear={changeYear} thisYear={thisYear} />
+        <Source id="data" type="geojson" data={combinedGeoData}>
+          <Layer
+            id="province"
+            type="fill"
+            paint={{
+              'fill-color': PROVINCE_FILL_COLOR,
+            }}
+            filter={filterProvinces}
+          />
+          <Layer
+            id="countries"
+            type="fill"
+            paint={{
+              'fill-color': COUNTRY_FILL_COLOR,
+              // in China, fill a bit lighter while already filled provinces
+              'fill-opacity': [
+                'case',
+                ['==', ['get', 'name'], '中国'],
+                0.1,
+                0.5,
+              ],
+            }}
+            filter={filterCountries}
+          />
+          <Layer
+            id="runs2"
+            type="line"
+            paint={{
+              'line-color': ['get', 'color'],
+              'line-width': isSingleRun
+                ? 4
+                : [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    4,
+                    2.2,
+                    8,
+                    2.6,
+                    12,
+                    3.2,
+                  ],
+              'line-opacity': isSingleRun ? 0.3 : 0.85,
+              'line-blur': 0,
+            }}
+            layout={{
+              'line-join': 'round',
+              'line-cap': 'round',
+            }}
+          />
+        </Source>
+        {!isSingleRun &&
+          tourConnections &&
+          tourConnections.features.length > 0 && (
+            <Source id="tour-connections" type="geojson" data={tourConnections}>
+              <Layer
+                id="tour-connections-glow"
+                type="line"
+                paint={{
+                  'line-color': singleRunColor,
+                  'line-width': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    3,
+                    4.5,
+                    8,
+                    3.5,
+                  ],
+                  'line-opacity': 0.14,
+                  'line-blur': 2.5,
+                }}
+                layout={{
+                  'line-join': 'round',
+                  'line-cap': 'round',
+                }}
+              />
+              <Layer
+                id="tour-connections"
+                type="line"
+                paint={{
+                  'line-color': singleRunColor,
+                  'line-width': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    3,
+                    1.5,
+                    8,
+                    1.3,
+                  ],
+                  'line-opacity': 0.48,
+                }}
+                layout={{
+                  'line-join': 'round',
+                  'line-cap': 'round',
+                }}
+              />
+            </Source>
+          )}
+        {!isSingleRun &&
+          !activeTourCity &&
+          tourLabelLayout.length === 0 &&
+          overviewClusters &&
+          overviewClusters.features.length > 0 && (
+            <Source
+              id="overview-clusters"
+              type="geojson"
+              data={overviewClusters}
+            >
+              <Layer
+                id="overview-clusters-halo"
+                type="circle"
+                maxzoom={10}
+                paint={{
+                  'circle-color': singleRunColor,
+                  'circle-radius': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    3,
+                    24,
+                    6,
+                    18,
+                    10,
+                    4,
+                  ],
+                  'circle-opacity': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    4,
+                    0.25,
+                    8,
+                    0.12,
+                    10,
+                    0,
+                  ],
+                  'circle-blur': 0.7,
+                }}
+              />
+              <Layer
+                id="overview-clusters-dot"
+                type="circle"
+                maxzoom={10}
+                paint={{
+                  'circle-color': singleRunColor,
+                  'circle-radius': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    3,
+                    7,
+                    6,
+                    6,
+                    10,
+                    2,
+                  ],
+                  'circle-opacity': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    4,
+                    0.95,
+                    8,
+                    0.75,
+                    10,
+                    0,
+                  ],
+                  'circle-stroke-width': 1.5,
+                  'circle-stroke-color':
+                    theme === 'dark' ? '#171717' : '#ffffff',
+                }}
+              />
+            </Source>
+          )}
+        {isSingleRun && animatedPoints.length > 0 && (
+          <Source
+            id="animated-run"
+            type="geojson"
+            data={{
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { color: singleRunColor },
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: animatedPoints,
+                  },
+                },
+              ],
+            }}
           >
-            Troubleshooting Guide
-          </a>
-        </div>
-      )}
-      <RunMapButtons changeYear={changeYear} thisYear={thisYear} />
-      <Source id="data" type="geojson" data={combinedGeoData}>
-        <Layer
-          id="province"
-          type="fill"
-          paint={{
-            'fill-color': PROVINCE_FILL_COLOR,
-          }}
-          filter={filterProvinces}
+            <Layer
+              id="animated-run"
+              type="line"
+              paint={{
+                'line-color': ['get', 'color'],
+                'line-width': isIndoorRun ? 3.5 : 4.5,
+                'line-opacity': 1,
+              }}
+              layout={{
+                'line-join': 'round',
+                'line-cap': 'round',
+              }}
+            />
+          </Source>
+        )}
+        {isSingleRun && (
+          <RunMarker
+            startLat={startLat}
+            startLon={startLon}
+            endLat={endLat}
+            endLon={endLon}
+          />
+        )}
+        <span
+          className={styles.runTitle}
+          style={
+            !isSingleRun && sortedTourStops.length >= 2
+              ? {
+                  bottom: 52,
+                  left: 14,
+                  fontSize: 12,
+                  opacity: 0.78,
+                  textShadow:
+                    theme === 'dark'
+                      ? '0 1px 4px rgba(0,0,0,0.85)'
+                      : '0 1px 3px rgba(255,255,255,0.9)',
+                }
+              : undefined
+          }
+        >
+          {title}
+        </span>
+        <FullscreenControl style={fullscreenButton} />
+        {!PRIVACY_MODE && (
+          <LightsControl setLights={setLights} lights={lights} />
+        )}
+        <NavigationControl
+          showCompass={false}
+          position={'bottom-right'}
+          style={{ opacity: 0.3 }}
         />
-        <Layer
-          id="countries"
-          type="fill"
-          paint={{
-            'fill-color': COUNTRY_FILL_COLOR,
-            // in China, fill a bit lighter while already filled provinces
-            'fill-opacity': ['case', ['==', ['get', 'name'], '中国'], 0.1, 0.5],
-          }}
-          filter={filterCountries}
-        />
-        <Layer
-          id="runs2"
-          type="line"
-          paint={{
-            'line-color': ['get', 'color'],
-            'line-width': isSingleRun
-              ? 4
-              : ['interpolate', ['linear'], ['zoom'], 4, 2.2, 8, 2.6, 12, 3.2],
-            'line-opacity': isSingleRun ? 0.3 : 0.85,
-            'line-blur': 0,
-          }}
-          layout={{
-            'line-join': 'round',
-            'line-cap': 'round',
-          }}
-        />
-      </Source>
+      </Map>
       {tourLabelLayout.length > 0 && !isSingleRun && (
         <div
           style={{
             position: 'absolute',
             inset: 0,
             pointerEvents: 'none',
-            zIndex: 5,
+            zIndex: 15,
           }}
         >
           <svg
@@ -689,257 +1013,390 @@ const RunMap = ({
             height="100%"
             style={{ position: 'absolute', inset: 0, overflow: 'visible' }}
           >
-            {tourLabelLayout.map(({ pt, lx, ly }) => (
-              <g key={`line-${pt.order}`}>
-                <line
-                  x1={pt.x}
-                  y1={pt.y}
-                  x2={lx}
-                  y2={ly}
-                  stroke={singleRunColor}
-                  strokeWidth={1.5}
-                  opacity={0.75}
-                />
-                <circle cx={pt.x} cy={pt.y} r={11} fill={singleRunColor} opacity={0.2} />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={6.5}
-                  fill={singleRunColor}
-                  stroke={theme === 'dark' ? '#171717' : '#ffffff'}
-                  strokeWidth={2}
-                />
-              </g>
-            ))}
+            {tourLabelLayout.map(({ pt }) => {
+              const isHovered = hoveredStopIndex === pt.stopIndex;
+              const dimmed =
+                hoveredStopIndex !== null && hoveredStopIndex !== pt.stopIndex;
+              const r = isHovered ? pt.dotRadius + 2 : pt.dotRadius;
+              return (
+                <g
+                  key={`beacon-${pt.stopIndex}`}
+                  style={{
+                    opacity: dimmed ? 0.42 : 1,
+                    transition: 'opacity 160ms ease',
+                  }}
+                >
+                  {isHovered && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={r * 3.1}
+                      fill={singleRunColor}
+                      opacity={0.18}
+                    />
+                  )}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={r * 2.15}
+                    fill={singleRunColor}
+                    opacity={isHovered ? 0.3 : 0.2}
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={r}
+                    fill={singleRunColor}
+                    stroke={theme === 'dark' ? '#141517' : '#ffffff'}
+                    strokeWidth={isHovered ? 2.2 : 1.75}
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={17}
+                    fill="transparent"
+                    style={{
+                      pointerEvents: onSelectTourStop ? 'auto' : 'none',
+                      cursor: onSelectTourStop ? 'pointer' : 'default',
+                    }}
+                    onMouseEnter={() => setHoveredStopIndex(pt.stopIndex)}
+                    onMouseLeave={() =>
+                      setHoveredStopIndex((cur) =>
+                        cur === pt.stopIndex ? null : cur
+                      )
+                    }
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setHoveredStopIndex(null);
+                      onSelectTourStop?.(pt.stopIndex);
+                    }}
+                  />
+                </g>
+              );
+            })}
           </svg>
-          {tourLabelLayout.map(({ pt, lx, ly }) => (
-            <div
-              key={`card-${pt.order}`}
-              style={{
-                position: 'absolute',
-                left: lx - CARD_W / 2,
-                top: ly - CARD_H / 2,
-                width: CARD_W,
-                height: CARD_H,
-                boxSizing: 'border-box',
-                background: theme === 'dark' ? 'rgba(23,23,23,0.92)' : 'rgba(255,255,255,0.94)',
-                border: `1.5px solid ${singleRunColor}`,
-                borderRadius: 12,
-                padding: '5px 9px',
-                boxShadow: '0 2px 10px rgba(0,0,0,0.4)',
-              }}
-            >
-              <div
+          {tourLabelLayout.map(({ pt, showLabel, lx, ly, labelW, labelH }) => {
+            if (!showLabel) return null;
+            const sparseMode = tourLabelLayout.length <= 4;
+            const isHovered = hoveredStopIndex === pt.stopIndex;
+            const dimmed =
+              hoveredStopIndex !== null && hoveredStopIndex !== pt.stopIndex;
+            if (isHovered) return null; // Replaced by crisp hover popover above dot
+            return (
+              <button
+                type="button"
+                key={`label-${pt.stopIndex}`}
+                onMouseEnter={() => setHoveredStopIndex(pt.stopIndex)}
+                onMouseLeave={() =>
+                  setHoveredStopIndex((cur) =>
+                    cur === pt.stopIndex ? null : cur
+                  )
+                }
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setHoveredStopIndex(null);
+                  onSelectTourStop?.(pt.stopIndex);
+                }}
                 style={{
-                  display: 'flex',
+                  position: 'absolute',
+                  left: lx - labelW / 2,
+                  top: ly - labelH / 2,
+                  height: labelH,
+                  padding: sparseMode ? '0 9px' : '0 4px',
+                  display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 6,
-                  lineHeight: '18px',
+                  gap: 5,
+                  whiteSpace: 'nowrap',
+                  pointerEvents: onSelectTourStop ? 'auto' : 'none',
+                  cursor: onSelectTourStop ? 'pointer' : 'default',
+                  borderRadius: sparseMode ? 999 : 4,
+                  border: sparseMode
+                    ? theme === 'dark'
+                      ? '1px solid rgba(255,255,255,0.16)'
+                      : '1px solid rgba(0,0,0,0.12)'
+                    : 'none',
+                  background: sparseMode
+                    ? theme === 'dark'
+                      ? 'rgba(18, 19, 22, 0.78)'
+                      : 'rgba(255, 255, 255, 0.86)'
+                    : 'transparent',
+                  backdropFilter: sparseMode ? 'blur(8px)' : undefined,
+                  color: theme === 'dark' ? '#f3f4f6' : '#18181b',
+                  fontSize: sparseMode ? 11.5 : 11,
+                  fontWeight: 600,
+                  letterSpacing: '0.01em',
+                  textShadow: sparseMode
+                    ? undefined
+                    : theme === 'dark'
+                      ? '0 1px 4px rgba(0,0,0,0.95), 0 0 8px rgba(0,0,0,0.85)'
+                      : '0 1px 3px rgba(255,255,255,0.95), 0 0 6px rgba(255,255,255,0.9)',
+                  opacity: dimmed ? 0.35 : 0.94,
+                  transition: 'opacity 160ms ease',
                 }}
               >
+                <span>{pt.city}</span>
+                {sparseMode && pt.kmLabel && (
+                  <span
+                    style={{
+                      color: singleRunColor,
+                      fontWeight: 700,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {pt.kmLabel}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          {hoveredBeacon && (
+            <div
+              style={{
+                position: 'absolute',
+                left: Math.max(
+                  86,
+                  Math.min(mapSize.width - 86, hoveredBeacon.pt.x)
+                ),
+                top: Math.max(54, hoveredBeacon.pt.y - 16),
+                transform: 'translate(-50%, -100%)',
+                zIndex: 30,
+                pointerEvents: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 11px',
+                borderRadius: 10,
+                border: `1px solid ${singleRunColor}`,
+                background:
+                  theme === 'dark'
+                    ? 'rgba(18, 19, 22, 0.92)'
+                    : 'rgba(255, 255, 255, 0.95)',
+                backdropFilter: 'blur(10px)',
+                boxShadow: '0 6px 20px rgba(0,0,0,0.38)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: singleRunColor,
+                  boxShadow: `0 0 8px ${singleRunColor}`,
+                  flexShrink: 0,
+                }}
+              />
+              <span
+                style={{
+                  color: theme === 'dark' ? '#f5f5f5' : '#18181b',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                }}
+              >
+                {hoveredBeacon.pt.city}
+              </span>
+              {hoveredBeacon.pt.kmLabel && (
                 <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 20,
-                    height: 20,
-                    borderRadius: '50%',
-                    background: singleRunColor,
-                    color: theme === 'dark' ? '#171717' : '#ffffff',
-                    fontSize: 12,
-                    fontWeight: 800,
-                    flexShrink: 0,
-                  }}
-                >
-                  {pt.order}
-                </span>
-                <span
-                  style={{
-                    color: theme === 'dark' ? '#f2f2f2' : '#1a1a1a',
-                    fontSize: 13,
-                    fontWeight: 700,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {pt.city}
-                </span>
-              </div>
-              {pt.kmLabel && (
-                <div
                   style={{
                     color: singleRunColor,
                     fontSize: 12,
                     fontWeight: 700,
-                    lineHeight: '18px',
-                    paddingLeft: 26,
-                    whiteSpace: 'nowrap',
+                    fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {pt.kmLabel}
-                </div>
+                  {hoveredBeacon.pt.kmLabel}
+                </span>
               )}
+              {hoveredBeacon.pt.runCount > 0 && (
+                <span
+                  style={{
+                    color: theme === 'dark' ? '#9ca3af' : '#6b7280',
+                    fontSize: 11,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {hoveredBeacon.pt.runCount}
+                  {IS_CHINESE ? '次' : ' runs'}
+                </span>
+              )}
+              <span
+                style={{
+                  color: theme === 'dark' ? '#9ca3af' : '#6b7280',
+                  fontSize: 11,
+                }}
+              >
+                ↗
+              </span>
             </div>
-          ))}
+          )}
         </div>
       )}
-      {!isSingleRun && tourConnections && tourConnections.features.length > 0 && (
-        <Source id="tour-connections" type="geojson" data={tourConnections}>
-          <Layer
-            id="tour-connections"
-            type="line"
-            paint={{
-              'line-color': singleRunColor,
-              'line-width': [
-                'interpolate',
-                ['linear'],
-                ['zoom'],
-                3,
-                3,
-                8,
-                2.4,
-              ],
-              'line-opacity': 0.85,
-            }}
-            layout={{
-              'line-join': 'round',
-              'line-cap': 'round',
-            }}
-          />
-          <Layer
-            id="tour-connection-arrows"
-            type="symbol"
-            layout={{
-              'symbol-placement': 'line',
-              'symbol-spacing': 85,
-              'icon-image': 'tour-direction-arrow',
-              'icon-size': 1,
-              'icon-allow-overlap': true,
-              'icon-ignore-placement': true,
-              'icon-rotation-alignment': 'map',
-            }}
-          />
-        </Source>
-      )}
-      {!isSingleRun && overviewClusters && overviewClusters.features.length > 0 && (
-        <Source id="overview-clusters" type="geojson" data={overviewClusters}>
-          <Layer
-            id="overview-clusters-halo"
-            type="circle"
-            maxzoom={10}
-            paint={{
-              'circle-color': singleRunColor,
-              'circle-radius': [
-                'interpolate',
-                ['linear'],
-                ['zoom'],
-                3,
-                24,
-                6,
-                18,
-                10,
-                4,
-              ],
-              'circle-opacity': [
-                'interpolate',
-                ['linear'],
-                ['zoom'],
-                4,
-                0.25,
-                8,
-                0.12,
-                10,
-                0,
-              ],
-              'circle-blur': 0.7,
-            }}
-          />
-          <Layer
-            id="overview-clusters-dot"
-            type="circle"
-            maxzoom={10}
-            paint={{
-              'circle-color': singleRunColor,
-              'circle-radius': [
-                'interpolate',
-                ['linear'],
-                ['zoom'],
-                3,
-                7,
-                6,
-                6,
-                10,
-                2,
-              ],
-              'circle-opacity': [
-                'interpolate',
-                ['linear'],
-                ['zoom'],
-                4,
-                0.95,
-                8,
-                0.75,
-                10,
-                0,
-              ],
-              'circle-stroke-width': 1.5,
-              'circle-stroke-color': theme === 'dark' ? '#171717' : '#ffffff',
-            }}
-          />
-        </Source>
-      )}
-      {isSingleRun && animatedPoints.length > 0 && (
-        <Source
-          id="animated-run"
-          type="geojson"
-          data={{
-            type: 'FeatureCollection',
-            features: [
-              {
-                type: 'Feature',
-                properties: { color: singleRunColor },
-                geometry: {
-                  type: 'LineString',
-                  coordinates: animatedPoints,
-                },
-              },
-            ],
+      {!isSingleRun && sortedTourStops.length >= 2 && onSelectTourStop && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            left: 10,
+            right: 52,
+            bottom: 10,
+            zIndex: 20,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '5px 7px',
+            borderRadius: 12,
+            border:
+              theme === 'dark'
+                ? '1px solid rgba(255,255,255,0.1)'
+                : '1px solid rgba(0,0,0,0.08)',
+            background:
+              theme === 'dark'
+                ? 'rgba(18, 19, 22, 0.78)'
+                : 'rgba(255, 255, 255, 0.86)',
+            backdropFilter: 'blur(12px)',
+            boxShadow: '0 4px 16px rgba(0,0,0,0.28)',
+            overflowX: 'auto',
+            scrollbarWidth: 'none',
           }}
         >
-          <Layer
-            id="animated-run"
-            type="line"
-            paint={{
-              'line-color': ['get', 'color'],
-              'line-width': isIndoorRun ? 3.5 : 4.5,
-              'line-opacity': 1,
-            }}
-            layout={{
-              'line-join': 'round',
-              'line-cap': 'round',
-            }}
-          />
-        </Source>
+          {onBackToTourOverview && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setHoveredStopIndex(null);
+                onBackToTourOverview();
+              }}
+              style={{
+                flexShrink: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '4px 10px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 11.5,
+                fontWeight: 700,
+                background:
+                  activeTourCity === null
+                    ? singleRunColor
+                    : theme === 'dark'
+                      ? 'rgba(255,255,255,0.07)'
+                      : 'rgba(0,0,0,0.06)',
+                color:
+                  activeTourCity === null
+                    ? theme === 'dark'
+                      ? '#141517'
+                      : '#ffffff'
+                    : theme === 'dark'
+                      ? '#d1d5db'
+                      : '#374151',
+                transition: 'background 140ms ease, color 140ms ease',
+              }}
+            >
+              <span>
+                {IS_CHINESE
+                  ? `全部 (${sortedTourStops.length})`
+                  : `All (${sortedTourStops.length})`}
+              </span>
+            </button>
+          )}
+          {sortedTourStops.map((stop) => {
+            const isActive = activeTourCity === stop.city;
+            const isHovered = hoveredStopIndex === stop.stopIndex;
+            const kmText =
+              stop.km >= 100
+                ? `${Math.round(stop.km).toLocaleString('en-US')}km`
+                : `${stop.km.toFixed(1)}km`;
+            return (
+              <button
+                type="button"
+                key={`dock-${stop.stopIndex}`}
+                onMouseEnter={() => setHoveredStopIndex(stop.stopIndex)}
+                onMouseLeave={() =>
+                  setHoveredStopIndex((cur) =>
+                    cur === stop.stopIndex ? null : cur
+                  )
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setHoveredStopIndex(null);
+                  onSelectTourStop(stop.stopIndex);
+                }}
+                style={{
+                  flexShrink: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '4px 9px',
+                  borderRadius: 8,
+                  border: isActive
+                    ? `1px solid ${singleRunColor}`
+                    : isHovered
+                      ? theme === 'dark'
+                        ? '1px solid rgba(255,255,255,0.28)'
+                        : '1px solid rgba(0,0,0,0.22)'
+                      : '1px solid transparent',
+                  cursor: 'pointer',
+                  fontSize: 11.5,
+                  background: isActive
+                    ? theme === 'dark'
+                      ? 'rgba(224, 232, 82, 0.16)'
+                      : 'rgba(132, 204, 22, 0.14)'
+                    : isHovered
+                      ? theme === 'dark'
+                        ? 'rgba(255,255,255,0.1)'
+                        : 'rgba(0,0,0,0.07)'
+                      : 'transparent',
+                  color:
+                    isActive || isHovered
+                      ? theme === 'dark'
+                        ? '#ffffff'
+                        : '#111827'
+                      : theme === 'dark'
+                        ? '#d1d5db'
+                        : '#374151',
+                  transition:
+                    'background 140ms ease, border-color 140ms ease, color 140ms ease',
+                }}
+              >
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: singleRunColor,
+                    opacity: isActive || isHovered ? 1 : 0.7,
+                  }}
+                />
+                <span style={{ fontWeight: isActive ? 700 : 600 }}>
+                  {stop.city}
+                </span>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: isActive
+                      ? singleRunColor
+                      : theme === 'dark'
+                        ? '#9ca3af'
+                        : '#6b7280',
+                  }}
+                >
+                  {kmText}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
-      {isSingleRun && (
-        <RunMarker
-          startLat={startLat}
-          startLon={startLon}
-          endLat={endLat}
-          endLon={endLon}
-        />
-      )}
-      <span className={styles.runTitle}>{title}</span>
-      <FullscreenControl style={fullscreenButton} />
-      {!PRIVACY_MODE && <LightsControl setLights={setLights} lights={lights} />}
-      <NavigationControl
-        showCompass={false}
-        position={'bottom-right'}
-        style={{ opacity: 0.3 }}
-      />
-    </Map>
+    </div>
   );
 };
 
