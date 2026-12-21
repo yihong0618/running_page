@@ -9,7 +9,7 @@ const CitiesStat = ({ onClick }: { onClick: (_city: string) => void }) => {
   const citiesArr = Object.entries(cities);
   citiesArr.sort((a, b) => b[1] - a[1]);
   return (
-    <div className="cursor-pointer">
+    <div>
       <section>
         {citiesArr.map(([city, distance]) => (
           <Stat

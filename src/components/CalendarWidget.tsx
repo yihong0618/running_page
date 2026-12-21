@@ -1,6 +1,13 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Activity } from '../types';
 import { formatDistance } from '../hooks/useActivities';
+import {
+  daysInMonth as getDaysInMonth,
+  getActivityIndex,
+  parseDay,
+  parseMonth,
+  parseYear,
+} from '../core/activityIndex';
 import { useLocale } from '../hooks/useLocale';
 
 interface CalendarWidgetProps {
@@ -9,7 +16,25 @@ interface CalendarWidgetProps {
   onSelectActivity: (activity: Activity | null) => void;
 }
 
-export function CalendarWidget({
+const EMPTY_DAY_MAP = new Map<number, Activity[]>();
+const ZH_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const EN_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const EN_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+export const CalendarWidget = memo(function CalendarWidget({
   activities,
   selectedActivity,
   onSelectActivity,
@@ -17,23 +42,19 @@ export function CalendarWidget({
   const { locale } = useLocale();
   const zh = locale === 'zh';
   const [today] = useState(() => new Date());
-  const latest = useMemo(
-    () =>
-      activities.reduce(
-        (last, a) => (a.start_date_local > last ? a.start_date_local : last),
-        ''
-      ),
-    [activities]
-  );
+
+  const idx = getActivityIndex(activities);
+  const latest = idx.latest?.start_date_local ?? '';
   const initial = selectedActivity?.start_date_local || latest;
+
   const [month, setMonth] = useState(() => {
-    const date = initial ? new Date(initial) : today;
-    return new Date(date.getFullYear(), date.getMonth(), 1);
+    if (initial) {
+      return new Date(parseYear(initial), parseMonth(initial), 1);
+    }
+    return new Date(today.getFullYear(), today.getMonth(), 1);
   });
   const [day, setDay] = useState<number | null>(() =>
-    selectedActivity
-      ? new Date(selectedActivity.start_date_local).getDate()
-      : null
+    selectedActivity ? parseDay(selectedActivity.start_date_local) : null
   );
   const [previousSelection, setPreviousSelection] = useState(
     selectedActivity?.run_id
@@ -41,44 +62,46 @@ export function CalendarWidget({
   if (previousSelection !== selectedActivity?.run_id) {
     setPreviousSelection(selectedActivity?.run_id);
     if (selectedActivity) {
-      const date = new Date(selectedActivity.start_date_local);
-      setMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-      setDay(date.getDate());
+      const s = selectedActivity.start_date_local;
+      setMonth(new Date(parseYear(s), parseMonth(s), 1));
+      setDay(parseDay(s));
     }
   }
+
   const year = month.getFullYear();
   const monthIndex = month.getMonth();
-  const byDay = useMemo(() => {
-    const result = new Map<number, Activity[]>();
-    for (const activity of activities) {
-      const date = new Date(activity.start_date_local);
-      if (date.getFullYear() === year && date.getMonth() === monthIndex) {
-        const list = result.get(date.getDate()) ?? [];
-        list.push(activity);
-        result.set(date.getDate(), list);
-      }
+  const monthKey = `${year}-${monthIndex + 1 < 10 ? '0' : ''}${monthIndex + 1}`;
+
+  // Read directly from precomputed monthly index
+  const byDay = idx.byMonth.get(monthKey) ?? EMPTY_DAY_MAP;
+
+  const { monthCount, distance } = useMemo(() => {
+    let count = 0;
+    let dist = 0;
+    for (const list of byDay.values()) {
+      count += list.length;
+      for (let i = 0; i < list.length; i++) dist += list[i].distance;
     }
-    for (const list of result.values())
-      list.sort((a, b) => a.start_date_local.localeCompare(b.start_date_local));
-    return result;
-  }, [activities, year, monthIndex]);
-  const monthActivities = [...byDay.values()].flat();
-  const distance = monthActivities.reduce((sum, a) => sum + a.distance, 0);
+    return { monthCount: count, distance: dist };
+  }, [byDay]);
+
   const offset = (month.getDay() + 6) % 7;
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const daysInMonth = getDaysInMonth(year, monthIndex);
   const dayActivities = day === null ? [] : (byDay.get(day) ?? []);
+
   const moveMonth = (delta: number) => {
     setMonth(new Date(year, monthIndex + delta, 1));
     setDay(null);
   };
-  const goToDate = (date: Date) => {
-    setMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+  const goToDate = (y: number, m0: number) => {
+    setMonth(new Date(y, m0, 1));
     setDay(null);
   };
-  const monthLabel = month.toLocaleDateString(zh ? 'zh-CN' : 'en-US', {
-    year: 'numeric',
-    month: 'long',
-  });
+
+  const monthLabel = zh
+    ? `${year}年${monthIndex + 1}月`
+    : `${EN_MONTHS[monthIndex]} ${year}`;
+
   return (
     <section
       aria-label={zh ? '活动日历' : 'Activity calendar'}
@@ -88,6 +111,7 @@ export function CalendarWidget({
         <h2 className="text-base font-semibold">{monthLabel}</h2>
         <div className="flex items-center gap-1">
           <button
+            type="button"
             className="rounded px-2 text-sm"
             onClick={() => moveMonth(-1)}
             aria-label={zh ? '上个月' : 'Previous month'}
@@ -95,6 +119,7 @@ export function CalendarWidget({
             ←
           </button>
           <button
+            type="button"
             className="rounded px-2 text-sm"
             onClick={() => moveMonth(1)}
             aria-label={zh ? '下个月' : 'Next month'}
@@ -105,29 +130,28 @@ export function CalendarWidget({
       </div>
       <div className="mb-3 flex items-center gap-2 text-xs text-[var(--color-muted)]">
         <span className="mr-auto">
-          {monthActivities.length} {zh ? '次活动' : 'activities'} ·{' '}
+          {monthCount} {zh ? '次活动' : 'activities'} ·{' '}
           {formatDistance(distance)} km
         </span>
         <button
+          type="button"
           className="rounded px-2 hover:bg-[var(--color-bg)]"
-          onClick={() => goToDate(today)}
+          onClick={() => goToDate(today.getFullYear(), today.getMonth())}
         >
           {zh ? '本月' : 'This month'}
         </button>
         {latest && (
           <button
+            type="button"
             className="rounded px-2 hover:bg-[var(--color-bg)]"
-            onClick={() => goToDate(new Date(latest))}
+            onClick={() => goToDate(parseYear(latest), parseMonth(latest))}
           >
             {zh ? '最近活动' : 'Latest'}
           </button>
         )}
       </div>
       <div className="mb-1 grid grid-cols-7 text-center text-xs text-[var(--color-muted)]">
-        {(zh
-          ? ['一', '二', '三', '四', '五', '六', '日']
-          : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-        ).map((label) => (
+        {(zh ? ZH_WEEKDAYS : EN_WEEKDAYS).map((label) => (
           <span key={label}>{label}</span>
         ))}
       </div>
@@ -136,23 +160,28 @@ export function CalendarWidget({
           const number = i - offset + 1;
           if (number < 1 || number > daysInMonth)
             return <span key={i} className="h-9" />;
-          const list = byDay.get(number) ?? [];
-          const km = list.reduce((sum, a) => sum + a.distance, 0) / 1000;
+          const list = byDay.get(number);
+          const count = list?.length ?? 0;
+          let km = 0;
+          if (list) {
+            for (let k = 0; k < list.length; k++) km += list[k].distance;
+            km /= 1000;
+          }
           return (
             <button
               key={i}
               type="button"
-              disabled={!list.length}
+              disabled={count === 0}
               aria-pressed={day === number}
-              aria-label={`${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(number).padStart(2, '0')} · ${list.length} ${zh ? '次活动' : 'activities'} · ${km.toFixed(1)} km`}
-              className={`calendar-day relative flex h-9 flex-col items-center justify-center rounded-md text-xs ${list.length ? 'bg-[var(--color-accent)]/15 text-[var(--color-accent)] hover:bg-[var(--color-accent)]/30' : 'text-[var(--color-muted)]'} ${day === number ? 'ring-2 ring-[var(--color-accent)]' : ''}`}
+              aria-label={`${monthKey}-${number < 10 ? '0' : ''}${number} · ${count} ${zh ? '次活动' : 'activities'} · ${km.toFixed(1)} km`}
+              className={`calendar-day relative flex h-9 flex-col items-center justify-center rounded-md text-xs ${count > 0 ? 'bg-[var(--color-accent)]/15 text-[var(--color-accent)] hover:bg-[var(--color-accent)]/30' : 'text-[var(--color-muted)]'} ${day === number ? 'ring-2 ring-[var(--color-accent)]' : ''}`}
               onClick={() => {
                 setDay(number);
-                if (list.length === 1) onSelectActivity(list[0]);
+                if (list && list.length === 1) onSelectActivity(list[0]);
               }}
             >
               <span>{number}</span>
-              {list.length > 0 && (
+              {count > 0 && (
                 <span className="text-[9px] leading-tight">
                   {km.toFixed(1)}k
                 </span>
@@ -169,6 +198,7 @@ export function CalendarWidget({
           </p>
           {dayActivities.map((activity) => (
             <button
+              type="button"
               key={activity.run_id}
               aria-pressed={selectedActivity?.run_id === activity.run_id}
               className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-[var(--color-bg)] aria-pressed:bg-[var(--color-accent)]/10"
@@ -184,11 +214,11 @@ export function CalendarWidget({
           ))}
         </div>
       )}
-      {!monthActivities.length && (
+      {monthCount === 0 && (
         <p className="mt-3 text-center text-xs text-[var(--color-muted)]">
           {zh ? '本月没有活动' : 'No activities this month'}
         </p>
       )}
     </section>
   );
-}
+});

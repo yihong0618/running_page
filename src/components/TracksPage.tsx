@@ -1,17 +1,25 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { exportCard } from '../utils/exportCard';
 import { RouteMap } from './RouteMap';
-import * as polyline from '@mapbox/polyline';
+import { RouteLoadError } from './RouteLoadError';
 import type { Activity } from '../types';
 import {
   getAvailableYears,
   formatDistance,
-  parseMovingTime,
   formatPace,
+  useActivityPolylines,
 } from '../hooks/useActivities';
+import {
+  filterActivities,
+  getActivityIndex,
+  getActivityMovingSeconds,
+  parseDateToSeconds,
+} from '../core/activityIndex';
+import { clusterTracks } from '../core/clusterTracks';
+import { renderTrackSVGPoints } from '../core/polyline';
 import { useLocale } from '../hooks/useLocale';
 
-type SportType = 'Run';
+type SportType = string;
 const trackPlaceholders = Array.from({ length: 40 }, (_, id) => ({
   id,
   delay: id * 20,
@@ -25,49 +33,24 @@ interface TracksPageProps {
   onSelectActivity?: (a: Activity | null) => void;
 }
 
-function renderTrackSVG(summaryPolyline: string, size = 80): string {
-  try {
-    const coords = polyline.decode(summaryPolyline);
-    if (coords.length < 2) return '';
-    const lats = coords.map((c) => c[0]);
-    const lngs = coords.map((c) => c[1]);
-    const minLat = Math.min(...lats),
-      maxLat = Math.max(...lats);
-    const minLng = Math.min(...lngs),
-      maxLng = Math.max(...lngs);
-    const latRange = maxLat - minLat || 0.001;
-    const lngRange = maxLng - minLng || 0.001;
-    const scale = Math.min((size - 8) / lngRange, (size - 8) / latRange);
-    const offsetX = (size - lngRange * scale) / 2;
-    const offsetY = (size - latRange * scale) / 2;
-    return coords
-      .map(([lat, lng]) => {
-        const x = (lng - minLng) * scale + offsetX;
-        const y = size - ((lat - minLat) * scale + offsetY);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
-  } catch {
-    return '';
-  }
-}
-
 const TrackThumb = memo(function TrackThumb({
   activity,
   color,
   selected,
+  dark,
   onClick,
 }: {
   activity: Activity;
   color: string;
   selected: boolean;
+  dark: boolean;
   onClick: (activity: Activity) => void;
 }) {
   const size = 80;
   const points = useMemo(
     () =>
       activity.summary_polyline
-        ? renderTrackSVG(activity.summary_polyline, size)
+        ? renderTrackSVGPoints(activity.summary_polyline, size)
         : '',
     [activity.summary_polyline]
   );
@@ -85,13 +68,17 @@ const TrackThumb = memo(function TrackThumb({
         width={size}
         height={size}
         viewBox={`0 0 ${size} ${size}`}
-        className={`block transition-opacity ${selected ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'}`}
+        className={`block transition-opacity ${
+          selected || !dark
+            ? 'opacity-100 group-hover:opacity-100'
+            : 'opacity-60 group-hover:opacity-100'
+        }`}
       >
         <polyline
           points={points}
           fill="none"
           stroke={color}
-          strokeWidth={selected ? '2' : '1.5'}
+          strokeWidth={selected ? '2' : dark ? '1.5' : '1.75'}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
@@ -100,13 +87,42 @@ const TrackThumb = memo(function TrackThumb({
   );
 });
 
-function getColor(a: Activity): string {
-  if (a.type === 'Run') {
-    const km = a.distance / 1000;
-    return km >= 20 ? '#ef4444' : '#f97316';
-  }
-  return '#4dd2ff';
+const TRACK_COLORS = {
+  dark: {
+    Run: '#f97316',
+    RunLong: '#ef4444',
+    Walk: '#22c55e',
+    Workout: '#4dd2ff',
+    Other: '#4dd2ff',
+  },
+  light: {
+    Run: '#2f6f8f',
+    RunLong: '#0c4a6e',
+    Walk: '#4d8a6d',
+    Workout: '#64748b',
+    Other: '#64748b',
+  },
+} as const;
+
+function getTrackColors(dark: boolean) {
+  return dark ? TRACK_COLORS.dark : TRACK_COLORS.light;
 }
+
+function getColor(a: Activity, dark: boolean): string {
+  const colors = getTrackColors(dark);
+  if (a.type === 'Run') {
+    return a.distance >= 20000 ? colors.RunLong : colors.Run;
+  }
+  return (
+    colors[a.type as keyof typeof colors] ??
+    (a.type === 'Workout' ? colors.Workout : colors.Other)
+  );
+}
+
+const clusterCache = new WeakMap<
+  Activity[],
+  { representative: Activity; count: number }[]
+>();
 
 export function TracksPage({
   activities,
@@ -115,6 +131,10 @@ export function TracksPage({
   onSelectActivity,
 }: TracksPageProps) {
   const { locale } = useLocale();
+  const isDark = dark !== false;
+  const { ready: polylinesReady, error: routeError } = useActivityPolylines();
+  const trackColors = getTrackColors(isDark);
+  const actIndex = getActivityIndex(activities);
   const allYears = useMemo(() => getAvailableYears(activities), [activities]);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [sportFilter, setSportFilter] = useState<SportType | null>(null);
@@ -123,14 +143,12 @@ export function TracksPage({
   );
   const [sortBy, setSortBy] = useState<'date' | 'distance'>('date');
 
-  // Export
   const captureRef = useRef<HTMLDivElement>(null);
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   const [exportUrl, setExportUrl] = useState('');
   const previewRef = useRef<HTMLDivElement>(null);
 
-  // Year pagination
   const MAX_YEARS = 10;
   const [yearPage, setYearPage] = useState(0);
   const totalYearPages = Math.ceil(allYears.length / MAX_YEARS);
@@ -139,104 +157,85 @@ export function TracksPage({
     yearPage * MAX_YEARS + MAX_YEARS
   );
 
-  // Determine which sport types exist
-  const hasSport = (t: SportType) => activities.some((a) => a.type === t);
+  const hasSport = (t: SportType) => actIndex.availableTypes.has(t);
 
-  // Filtered base (year + sport)
   const base = useMemo(
     () =>
-      activities.filter((a) => {
-        if (
-          selectedYear !== null &&
-          new Date(a.start_date_local).getFullYear() !== selectedYear
-        )
-          return false;
-        if (sportFilter !== null && a.type !== sportFilter) return false;
-        return true;
-      }),
+      filterActivities(
+        activities,
+        (sportFilter ?? 'all') as 'all' | 'Run',
+        selectedYear
+      ),
     [activities, selectedYear, sportFilter]
   );
 
-  const withPolyline = useMemo(
-    () =>
-      base.filter((a) => a.summary_polyline && a.summary_polyline.length > 20),
-    [base]
-  );
+  const withPolyline = useMemo(() => {
+    if (!polylinesReady) return [];
+    const out: Activity[] = [];
+    for (let i = 0; i < base.length; i++) {
+      const a = base[i];
+      if (a.summary_polyline && a.summary_polyline.length > 20) out.push(a);
+    }
+    return out;
+  }, [base, polylinesReady]);
 
   const { totalDist, totalTime, avgPace } = useMemo(() => {
-    let totalDist = 0,
-      totalTime = 0,
-      speed = 0,
-      runs = 0;
-    for (const activity of base) {
+    let totalDist = 0;
+    let totalTime = 0;
+    let paceDist = 0;
+    let paceTime = 0;
+    for (let i = 0; i < base.length; i++) {
+      const activity = base[i];
+      const secs = getActivityMovingSeconds(activity);
       totalDist += activity.distance;
-      totalTime += parseMovingTime(activity.moving_time);
-      if (activity.type === 'Run' && activity.average_speed > 0) {
-        speed += activity.average_speed;
-        runs++;
+      totalTime += secs;
+      if (sportFilter === null ? activity.type === 'Run' : true) {
+        if (activity.distance > 0 && secs > 0) {
+          paceDist += activity.distance;
+          paceTime += secs;
+        }
       }
     }
-    return { totalDist, totalTime, avgPace: runs ? speed / runs : 0 };
-  }, [base]);
+    return {
+      totalDist,
+      totalTime,
+      avgPace: paceTime > 0 ? paceDist / paceTime : 0,
+    };
+  }, [base, sportFilter]);
 
-  // Cluster tracks — defer heavy work
-  type Cluster = { representative: Activity; count: number; color: string };
-  const [clusteredTracks, setClusteredTracks] = useState<Cluster[]>([]);
-  const [clusteredInput, setClusteredInput] = useState<Activity[] | null>(null);
-  const clustering = clusteredInput !== withPolyline;
+  const clustering = !polylinesReady;
+  const clusteredTracks = useMemo(() => {
+    if (!polylinesReady) return [];
+    const cached = clusterCache.get(withPolyline);
+    if (cached) return cached;
+    const rawClusters = clusterTracks(withPolyline);
+    const resolved = rawClusters.map(({ index, count }) => ({
+      representative: withPolyline[index],
+      count,
+    }));
+    clusterCache.set(withPolyline, resolved);
+    return resolved;
+  }, [withPolyline, polylinesReady]);
 
+  // clusterTracks returns groups sorted newest-first
+  const sortedTracks = useMemo(() => {
+    if (sortBy === 'date') return clusteredTracks;
+    return [...clusteredTracks].sort(
+      (a, b) =>
+        b.representative.distance - a.representative.distance ||
+        parseDateToSeconds(b.representative.start_date_local) -
+          parseDateToSeconds(a.representative.start_date_local)
+    );
+  }, [clusteredTracks, sortBy]);
+
+  const selectedIdRef = useRef<number | null>(null);
   useEffect(() => {
-    const worker = new Worker(
-      new URL('../workers/clusterTracks.worker.ts', import.meta.url),
-      { type: 'module' }
-    );
-    worker.onmessage = ({
-      data,
-    }: MessageEvent<{ index: number; count: number }[]>) => {
-      setClusteredTracks(
-        data.map(({ index, count }) => ({
-          representative: withPolyline[index],
-          count,
-          color: getColor(withPolyline[index]),
-        }))
-      );
-      setClusteredInput(withPolyline);
-    };
-    // If workers are unavailable, keep every route usable instead of an endless spinner.
-    worker.onerror = () => {
-      setClusteredTracks(
-        withPolyline.map((representative) => ({
-          representative,
-          count: 1,
-          color: getColor(representative),
-        }))
-      );
-      setClusteredInput(withPolyline);
-    };
-    worker.postMessage(
-      withPolyline.map(({ summary_polyline, start_date_local, distance }) => ({
-        summary_polyline,
-        start_date_local,
-        distance,
-      }))
-    );
-    return () => worker.terminate();
-  }, [withPolyline]);
-
-  const sortedTracks = useMemo(
-    () =>
-      [...clusteredTracks].sort((a, b) =>
-        sortBy === 'distance'
-          ? b.representative.distance - a.representative.distance
-          : new Date(b.representative.start_date_local).getTime() -
-            new Date(a.representative.start_date_local).getTime()
-      ),
-    [clusteredTracks, sortBy]
-  );
+    selectedIdRef.current = selectedActivity?.run_id ?? null;
+  }, [selectedActivity]);
 
   const handleSelectTrack = useCallback(
     (a: Activity) => {
-      const next = selectedActivity?.run_id === a.run_id ? null : a;
+      const next = selectedIdRef.current === a.run_id ? null : a;
       setSelectedActivity(next);
       onSelectActivity?.(next);
       if (next && window.matchMedia('(max-width: 1023px)').matches) {
@@ -251,23 +250,54 @@ export function TracksPage({
         );
       }
     },
-    [selectedActivity, onSelectActivity]
+    [onSelectActivity]
   );
 
   const selectedSeconds = selectedActivity
-    ? parseMovingTime(selectedActivity.moving_time)
+    ? getActivityMovingSeconds(selectedActivity)
     : 0;
   const selectedDurationLabel = `${Math.floor(selectedSeconds / 3600) ? Math.floor(selectedSeconds / 3600) + 'h ' : ''}${Math.floor((selectedSeconds % 3600) / 60)}m`;
 
   const allSportTabs: { label: string; value: SportType; color: string }[] = [
-    { label: locale === 'zh' ? '跑步' : 'Run', value: 'Run', color: '#f97316' },
+    {
+      label: locale === 'zh' ? '跑步' : 'Run',
+      value: 'Run',
+      color: trackColors.Run,
+    },
+    {
+      label: locale === 'zh' ? '步行' : 'Walk',
+      value: 'Walk',
+      color: trackColors.Walk,
+    },
+    {
+      label: locale === 'zh' ? '训练' : 'Workout',
+      value: 'Workout',
+      color: trackColors.Workout,
+    },
   ];
+
+  const changeYearPage = (nextPage: number) => {
+    const clamped = Math.max(0, Math.min(totalYearPages - 1, nextPage));
+    const nextVisible = allYears.slice(
+      clamped * MAX_YEARS,
+      clamped * MAX_YEARS + MAX_YEARS
+    );
+    setYearPage(clamped);
+    setExportUrl('');
+    setExportMessage('');
+    if (selectedYear !== null && !nextVisible.includes(selectedYear)) {
+      setSelectedYear(null);
+      setSelectedActivity(null);
+      onSelectActivity?.(null);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6 sm:py-6">
       {/* Top bar: back + title */}
       <div className="mb-5 flex items-center gap-4">
         <button
+          type="button"
           onClick={onBack}
           className="flex shrink-0 items-center gap-1.5 text-sm text-[var(--color-muted)] transition-colors hover:text-[var(--color-text)]"
         >
@@ -297,7 +327,6 @@ export function TracksPage({
           ref={previewRef}
           className="flex scroll-mt-28 flex-col gap-4 lg:sticky lg:top-24"
         >
-          {/* Stats card */}
           <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-4">
             <p className="mb-3 text-[10px] tracking-wider text-[var(--color-muted)] uppercase">
               {selectedYear ?? (locale === 'zh' ? '全部' : 'Total')}
@@ -344,7 +373,6 @@ export function TracksPage({
             </div>
           </div>
 
-          {/* Activity detail — only when a single track is selected */}
           {selectedActivity && (
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] px-4 py-3">
               <div className="mb-2 flex items-center justify-between gap-2">
@@ -352,6 +380,7 @@ export function TracksPage({
                   {locale === 'zh' ? '已选记录' : 'Selected'}
                 </p>
                 <button
+                  type="button"
                   aria-label={
                     locale === 'zh' ? '清除选中轨迹' : 'Clear selected track'
                   }
@@ -380,14 +409,9 @@ export function TracksPage({
                 {selectedActivity.name}
               </p>
               <p className="mb-2 text-[10px] text-[var(--color-muted)]">
-                {new Date(selectedActivity.start_date_local).toLocaleDateString(
-                  locale === 'zh' ? 'zh-CN' : 'en-US',
-                  { year: 'numeric', month: 'short', day: 'numeric' }
-                )}{' '}
-                {new Date(selectedActivity.start_date_local).toLocaleTimeString(
-                  locale === 'zh' ? 'zh-CN' : 'en-US',
-                  { hour: '2-digit', minute: '2-digit' }
-                )}
+                {selectedActivity.start_date_local
+                  .slice(0, 16)
+                  .replace('T', ' ')}
               </p>
               <div className="grid grid-cols-3 gap-2">
                 <div>
@@ -472,12 +496,12 @@ export function TracksPage({
             ref={captureRef}
             className="rounded-xl border border-[var(--color-border)] bg-[var(--color-card)] p-4"
           >
-            {/* Year pills + sport filter */}
             <div className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-[var(--color-border)] pb-3">
               {totalYearPages > 1 && (
                 <button
+                  type="button"
                   aria-label={locale === 'zh' ? '较新的年份' : 'Newer years'}
-                  onClick={() => setYearPage((p) => Math.max(0, p - 1))}
+                  onClick={() => changeYearPage(yearPage - 1)}
                   disabled={yearPage === 0}
                   className="px-1 text-base leading-none text-[var(--color-muted)] transition-colors hover:text-[var(--color-text)] disabled:opacity-30"
                 >
@@ -485,6 +509,7 @@ export function TracksPage({
                 </button>
               )}
               <button
+                type="button"
                 aria-pressed={selectedYear === null}
                 onClick={() => {
                   setExportUrl('');
@@ -499,6 +524,7 @@ export function TracksPage({
               </button>
               {visibleYears.map((yr) => (
                 <button
+                  type="button"
                   key={yr}
                   aria-pressed={selectedYear === yr}
                   onClick={() => {
@@ -515,9 +541,8 @@ export function TracksPage({
               ))}
               {totalYearPages > 1 && (
                 <button
-                  onClick={() =>
-                    setYearPage((p) => Math.min(totalYearPages - 1, p + 1))
-                  }
+                  type="button"
+                  onClick={() => changeYearPage(yearPage + 1)}
                   aria-label={locale === 'zh' ? '较早的年份' : 'Older years'}
                   disabled={yearPage === totalYearPages - 1}
                   className="px-1 text-base leading-none text-[var(--color-muted)] transition-colors hover:text-[var(--color-text)] disabled:opacity-30"
@@ -525,9 +550,9 @@ export function TracksPage({
                   ›
                 </button>
               )}
-              {/* Sport filter — right side */}
               <div className="ml-auto flex items-center gap-1.5">
                 <button
+                  type="button"
                   aria-pressed={sportFilter === null}
                   onClick={() => {
                     setExportUrl('');
@@ -544,6 +569,7 @@ export function TracksPage({
                   .filter((t) => hasSport(t.value))
                   .map(({ label, value, color }) => (
                     <button
+                      type="button"
                       key={value}
                       aria-pressed={sportFilter === value}
                       onClick={() => {
@@ -563,6 +589,7 @@ export function TracksPage({
                   ))}
                 <span className="mx-1 h-3 w-px bg-[var(--color-border)]" />
                 <button
+                  type="button"
                   onClick={async () => {
                     if (!captureRef.current || exporting) return;
                     setExporting(true);
@@ -591,6 +618,7 @@ export function TracksPage({
                   data-export-hidden
                   disabled={exporting || clustering || !clusteredTracks.length}
                   className="flex h-6 w-6 items-center justify-center rounded text-[var(--color-muted)] transition-all hover:text-[var(--color-text)] disabled:opacity-50"
+                  aria-label={locale === 'zh' ? '导出图片' : 'Export as image'}
                   title={locale === 'zh' ? '导出图片' : 'Export as image'}
                 >
                   {exporting ? (
@@ -644,7 +672,9 @@ export function TracksPage({
                 )}
               </p>
             )}
-            {clustering ? (
+            {routeError ? (
+              <RouteLoadError />
+            ) : clustering ? (
               <div className="flex flex-wrap gap-1">
                 {trackPlaceholders.map((placeholder) => (
                   <div
@@ -660,12 +690,13 @@ export function TracksPage({
               </p>
             ) : (
               <div className="flex flex-wrap gap-1">
-                {sortedTracks.map(({ representative: a, count, color }) => (
+                {sortedTracks.map(({ representative: a, count }) => (
                   <div key={a.run_id} className="track-cell relative">
                     <TrackThumb
                       activity={a}
-                      color={color}
+                      color={getColor(a, isDark)}
                       selected={selectedActivity?.run_id === a.run_id}
+                      dark={isDark}
                       onClick={handleSelectTrack}
                     />
                     {count > 1 && (
@@ -678,23 +709,42 @@ export function TracksPage({
               </div>
             )}
 
-            {/* Legend + sort */}
             {!clustering && clusteredTracks.length > 0 && (
               <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-[var(--color-border)] pt-3 text-xs text-[var(--color-muted)]">
                 {sportFilter === null || sportFilter === 'Run' ? (
                   <>
                     <span className="flex items-center gap-1.5">
-                      <span className="inline-block h-0.5 w-3 rounded bg-[#f97316]" />
+                      <span
+                        className="inline-block h-0.5 w-3 rounded"
+                        style={{ backgroundColor: trackColors.Run }}
+                      />
                       {locale === 'zh' ? '跑步' : 'Run'}
                     </span>
                     <span className="flex items-center gap-1.5">
-                      <span className="inline-block h-0.5 w-3 rounded bg-[#ef4444]" />
+                      <span
+                        className="inline-block h-0.5 w-3 rounded"
+                        style={{ backgroundColor: trackColors.RunLong }}
+                      />
                       {locale === 'zh' ? '跑步 ≥20km' : 'Run ≥20km'}
                     </span>
                   </>
                 ) : null}
-                {null}
-                {null}
+                {allSportTabs
+                  .filter(
+                    (tab) =>
+                      tab.value !== 'Run' &&
+                      hasSport(tab.value) &&
+                      (sportFilter === null || sportFilter === tab.value)
+                  )
+                  .map((tab) => (
+                    <span key={tab.value} className="flex items-center gap-1.5">
+                      <span
+                        className="inline-block h-0.5 w-3 rounded"
+                        style={{ backgroundColor: tab.color }}
+                      />
+                      {tab.label}
+                    </span>
+                  ))}
                 <div className="ml-auto flex items-center gap-1">
                   <span>
                     {clusteredTracks.length}{' '}
@@ -702,6 +752,7 @@ export function TracksPage({
                   </span>
                   <span className="mx-1.5 text-[var(--color-border)]">·</span>
                   <button
+                    type="button"
                     aria-pressed={sortBy === 'date'}
                     onClick={() => setSortBy('date')}
                     className={`transition-colors ${sortBy === 'date' ? 'font-medium text-[var(--color-text)]' : 'hover:text-[var(--color-text)]'}`}
@@ -710,6 +761,7 @@ export function TracksPage({
                   </button>
                   <span className="text-[var(--color-border)]">/</span>
                   <button
+                    type="button"
                     aria-pressed={sortBy === 'distance'}
                     onClick={() => setSortBy('distance')}
                     className={`transition-colors ${sortBy === 'distance' ? 'font-medium text-[var(--color-text)]' : 'hover:text-[var(--color-text)]'}`}
@@ -720,9 +772,7 @@ export function TracksPage({
               </div>
             )}
           </div>
-          {/* end track grid card */}
         </div>
-        {/* end right column */}
       </div>
     </div>
   );

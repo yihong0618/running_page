@@ -26,24 +26,102 @@
 
 .filterContainer {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
   gap: 10px;
   margin-bottom: 20px;
   overflow: visible;
 }
 
-.filterContainer select {
-  appearance: none;
-  width: 90px;
-  padding: 10px;
+.smallHomeButton,
+.filterControl,
+.selectWrap {
+  height: 40px;
+  border: 1px solid var(--color-primary);
   border-radius: 5px;
-  border: 1px solid var(--color-run-table-thead);
-  background-color: var(--color-run-row-hover-background);
-  color: var(--color-run-table-thead);
+  background-color: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.2;
   cursor: pointer;
-  text-align: center;
-  text-transform: capitalize;
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.smallHomeButton {
+  padding: 0 16px;
+}
+
+.filterControl {
+  padding: 0 16px;
+}
+
+.iconControl {
+  width: 40px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.selectWrap {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+}
+
+.filterSelect {
+  appearance: none;
+  field-sizing: content;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  height: 100%;
+  width: auto;
+  margin: 0;
+  padding: 0 26px 0 12px;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+}
+
+.filterSelect option {
+  color: var(--color-run-table-thead);
+  background-color: var(--color-background);
+}
+
+.chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+.smallHomeButton:hover,
+.filterControl:hover,
+.selectWrap:hover {
+  background-color: var(--color-primary);
+  color: var(--color-background);
+}
+
+.smallHomeButton:focus-visible,
+.filterControl:focus-visible,
+.selectWrap:focus-within {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--color-background),
+    0 0 0 4px var(--color-primary);
 }
 
 .summaryContainer {
@@ -78,6 +156,22 @@
   perspective: 1000px;
   padding: 0;
   /* Remove padding for flippable cards */
+}
+
+.activityCardFlippable:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+
+.cardBackHeader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 14px 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-primary);
 }
 
 .cardInner {
@@ -116,11 +210,12 @@
 
 .routeContainer {
   flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   margin: 0;
-  padding: 16px;
+  padding: 8px 14px 14px;
   max-height: 100%;
   overflow: hidden;
 }
@@ -150,21 +245,6 @@
   margin-top: 10px;
 }
 
-.smallHomeButton {
-  width: 90px;
-  padding: 4px 12px;
-  background-color: var(--color-primary);
-  color: var(--color-background);
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-  margin-right: 20px;
-}
-
-.smallHomeButton:hover {
-  background-color: var(--color-secondary);
-}
-
 .lifeContainer {
   display: flex;
   flex-direction: column;
@@ -189,7 +269,17 @@
   border-radius: 5px;
   cursor: pointer;
   font-size: 14px;
-  transition: all 0.2s;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.lifeHint {
+  margin: 0 0 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-run-date);
+  opacity: 0.8;
 }
 
 .yearButton:hover {

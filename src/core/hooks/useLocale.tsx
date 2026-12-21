@@ -1,4 +1,4 @@
-import { createContext, use, useState, useCallback } from 'react';
+import { createContext, use, useState, useCallback, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { messages, type Locale } from '../i18n';
 import { DEFAULT_LOCALE } from '../config';
@@ -18,8 +18,12 @@ const LocaleContext = createContext<LocaleContextValue>({
 export function LocaleProvider({ children }: { children: ReactNode }) {
   const [locale, setLocale] = useState<Locale>(() => {
     const stored = localStorage.getItem('locale');
-    return (stored as Locale) || DEFAULT_LOCALE;
+    return stored === 'zh' || stored === 'en' ? stored : DEFAULT_LOCALE;
   });
+
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+  }, [locale]);
 
   const updateLocale = useCallback((l: Locale) => {
     setLocale(l);

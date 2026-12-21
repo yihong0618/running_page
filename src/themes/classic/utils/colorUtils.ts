@@ -140,27 +140,26 @@ export const getCurrentTheme = (): 'light' | 'dark' => {
   return 'dark';
 };
 
+const processedSvgs = new WeakSet<Element>();
+let svgColorObserverInitialized = false;
+
 /**
- * Updates SVG special colors dynamically based on current theme
- * This function modifies the SVG elements directly to use theme-appropriate colors
- * Supports both GitHub SVG and Grid SVG
+ * Updates SVG special colors dynamically based on current theme.
+ * Tracks already-processed SVG roots in a WeakSet so repeated calls skip work.
+ * (and build-time fastSvgPlugin already injects classes statically!).
  */
 export const updateSvgSpecialColors = (): void => {
   if (typeof window === 'undefined') return;
 
-  // Find all GitHub and Grid SVG elements
-  const githubSvgs = document.querySelectorAll('.github-svg');
-  const githubYearSvgs = document.querySelectorAll('.github-year-svg');
-  const gridSvgs = document.querySelectorAll('.grid-svg');
-  const allSvgs = [
-    ...Array.from(githubSvgs),
-    ...Array.from(githubYearSvgs),
-    ...Array.from(gridSvgs),
-  ];
+  const allSvgs = document.querySelectorAll(
+    '.github-svg, .github-year-svg, .grid-svg'
+  );
 
-  allSvgs.forEach((svg) => {
-    // Find elements with special colors (typically fill="#FFFF00" or fill="#FF0000")
-    // Also check for stroke attributes in case of grid SVG
+  for (let i = 0; i < allSvgs.length; i++) {
+    const svg = allSvgs[i];
+    if (processedSvgs.has(svg)) continue;
+    processedSvgs.add(svg);
+
     const yellowElements = svg.querySelectorAll(
       '[fill="#FFFF00"], [fill="#ffff00"], [fill="yellow"], [stroke="#FFFF00"], [stroke="#ffff00"], [stroke="yellow"]'
     );
@@ -168,19 +167,20 @@ export const updateSvgSpecialColors = (): void => {
       '[fill="#FF0000"], [fill="#ff0000"], [fill="red"], [stroke="#FF0000"], [stroke="#ff0000"], [stroke="red"]'
     );
 
-    // Apply CSS classes for theme-aware coloring
-    yellowElements.forEach((element) => {
+    for (let j = 0; j < yellowElements.length; j++) {
+      const element = yellowElements[j];
       element.removeAttribute('fill');
       element.removeAttribute('stroke');
       element.classList.add('svg-special-color');
-    });
+    }
 
-    redElements.forEach((element) => {
+    for (let j = 0; j < redElements.length; j++) {
+      const element = redElements[j];
       element.removeAttribute('fill');
       element.removeAttribute('stroke');
       element.classList.add('svg-special-color2');
-    });
-  });
+    }
+  }
 };
 
 /**
@@ -190,26 +190,26 @@ export const updateSvgSpecialColors = (): void => {
 export const updateGithubSvgSpecialColors = updateSvgSpecialColors;
 
 /**
- * Initializes SVG color adjustments for both GitHub and Grid SVGs
- * Call this function when the page loads or when theme changes
+ * Initializes SVG color adjustments idempotently (fixes duplicate MutationObserver leak).
  */
 export const initSvgColorAdjustments = (): void => {
-  // Apply initial adjustments
   updateSvgSpecialColors();
+  if (svgColorObserverInitialized || typeof window === 'undefined') return;
+  svgColorObserverInitialized = true;
 
-  // Listen for theme changes
   const observer = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
+    for (let i = 0; i < mutations.length; i++) {
+      const mutation = mutations[i];
       if (
         mutation.type === 'attributes' &&
         mutation.attributeName === 'data-theme'
       ) {
         updateSvgSpecialColors();
+        break;
       }
-    });
+    }
   });
 
-  // Watch for theme changes on document element
   observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['data-theme'],

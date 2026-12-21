@@ -1,6 +1,10 @@
-import { useState, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Activity, SportFilter } from '../types';
 import { formatDuration, formatPace } from '../hooks/useActivities';
+import {
+  getActivityIndex,
+  getActivityMovingSeconds,
+} from '../core/activityIndex';
 import { useLocale } from '../hooks/useLocale';
 
 interface ActivityLogProps {
@@ -17,14 +21,30 @@ const PAGE_SIZE = 16;
 
 type DistanceFilter = 'all' | '10' | '20' | '40';
 
-function typeIcon(type: string): string {
-  const icons: Record<string, string> = {
-    Run: '🏃',
-  };
-  return icons[type] ?? '📌';
-}
+const TYPE_ICONS: Record<string, string> = {
+  Run: '🏃',
+  Walk: '🚶',
+  Workout: '🏋️',
+  Ride: '🚴',
+  Hike: '🥾',
+};
 
-export function ActivityLog({
+const TYPE_LABELS: Record<string, { zh: string; en: string }> = {
+  Run: { zh: '跑步', en: 'Run' },
+  Walk: { zh: '步行', en: 'Walk' },
+  Workout: { zh: '训练', en: 'Workout' },
+  Ride: { zh: '骑行', en: 'Ride' },
+  Hike: { zh: '徒步', en: 'Hike' },
+};
+
+const MIN_DISTANCE_METERS: Record<DistanceFilter, number> = {
+  all: 0,
+  '10': 10000,
+  '20': 20000,
+  '40': 40000,
+};
+
+export const ActivityLog = memo(function ActivityLog({
   activities,
   years,
   year,
@@ -37,32 +57,22 @@ export function ActivityLog({
   const [distFilter, setDistFilter] = useState<DistanceFilter>('all');
 
   const sorted = useMemo(() => {
-    const filtered = activities.filter((a) => {
-      const km = a.distance / 1000;
-      switch (distFilter) {
-        case '10':
-          return km >= 10;
-        case '20':
-          return km >= 20;
-        case '40':
-          return km >= 40;
-        default:
-          return true;
-      }
-    });
-    return filtered.sort(
-      (a, b) =>
-        new Date(b.start_date_local).getTime() -
-        new Date(a.start_date_local).getTime()
-    );
+    const base = getActivityIndex(activities).sortedDesc;
+    const minMeters = MIN_DISTANCE_METERS[distFilter];
+    if (minMeters === 0) return base;
+    return base.filter((a) => a.distance >= minMeters);
   }, [activities, distFilter]);
+
   const selectedId = selectedActivity?.run_id;
   const [previousSelection, setPreviousSelection] = useState(selectedId);
   const [previousSorted, setPreviousSorted] = useState(sorted);
   if (previousSelection !== selectedId || previousSorted !== sorted) {
     setPreviousSelection(selectedId);
     setPreviousSorted(sorted);
-    const idx = sorted.findIndex((a) => a.run_id === selectedId);
+    const idx =
+      selectedId != null
+        ? sorted.findIndex((a) => a.run_id === selectedId)
+        : -1;
     if (idx >= 0) {
       setPage(Math.floor(idx / PAGE_SIZE));
     } else if (selectedId != null && distFilter !== 'all') {
@@ -93,66 +103,63 @@ export function ActivityLog({
         </span>
       </div>
 
-      {/* Year tabs */}
-      <div
-        role="group"
-        aria-label={locale === 'zh' ? '活动年份' : 'Activity year'}
-        className="mb-3 flex flex-wrap items-center gap-2"
-      >
-        <button
-          aria-pressed={year === null}
-          onClick={() => {
-            onSelectActivity?.(null);
-            setYear(null);
-            setPage(0);
-          }}
-          className={`rounded-full px-3 py-1 text-xs font-medium ${year === null ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]' : 'bg-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]'}`}
+      {/* Filters: distance pills + year dropdown on one row */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="group"
+          aria-label={locale === 'zh' ? '距离筛选' : 'Distance filter'}
+          className="flex flex-wrap items-center gap-2"
         >
-          {t('all')}
-        </button>
-        {years.map((y) => (
-          <button
-            key={y}
-            aria-pressed={year === y}
-            onClick={() => {
-              onSelectActivity?.(null);
-              setYear(y);
-              setPage(0);
-            }}
-            className={`rounded-full px-3 py-1 text-xs font-medium ${year === y ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]' : 'bg-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]'}`}
-          >
-            {y}
-          </button>
-        ))}
-      </div>
+          {(
+            [
+              ['all', t('all')],
+              ['10', '10km+'],
+              ['20', '20km+'],
+              ['40', '40km+'],
+            ] as [DistanceFilter, string][]
+          ).map(([val, label]) => (
+            <button
+              type="button"
+              key={val}
+              aria-pressed={distFilter === val}
+              onClick={() => {
+                onSelectActivity?.(null);
+                setDistFilter(val);
+                setPage(0);
+              }}
+              className={`rounded-full px-3 py-1 text-xs font-medium ${distFilter === val ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]' : 'bg-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-      {/* Distance filter */}
-      <div
-        role="group"
-        aria-label={locale === 'zh' ? '距离筛选' : 'Distance filter'}
-        className="mb-5 flex items-center gap-2"
-      >
-        {(
-          [
-            ['all', t('all')],
-            ['10', '10km+'],
-            ['20', '20km+'],
-            ['40', '40km+'],
-          ] as [DistanceFilter, string][]
-        ).map(([val, label]) => (
-          <button
-            key={val}
-            aria-pressed={distFilter === val}
-            onClick={() => {
+        <label className="flex items-center gap-2 text-xs text-[var(--color-muted)]">
+          {locale === 'zh' ? '年份' : 'Year'}
+          <select
+            aria-label={locale === 'zh' ? '活动年份' : 'Activity year'}
+            value={year === null ? 'all' : String(year)}
+            onChange={(event) => {
               onSelectActivity?.(null);
-              setDistFilter(val);
+              setYear(
+                event.target.value === 'all' ? null : Number(event.target.value)
+              );
               setPage(0);
             }}
-            className={`rounded-full px-3 py-1 text-xs font-medium ${distFilter === val ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]' : 'bg-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]'}`}
+            className={`h-8 cursor-pointer rounded-lg border px-3 text-xs font-medium transition-colors ${
+              year === null
+                ? 'border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-text)] hover:border-[var(--color-muted)]'
+                : 'border-[var(--color-accent)]/60 bg-[var(--color-accent)]/10 text-[var(--color-accent)]'
+            }`}
           >
-            {label}
-          </button>
-        ))}
+            <option value="all">{t('all')}</option>
+            {years.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <p className="table-scroll-hint mb-2 text-xs text-[var(--color-muted)]">
@@ -187,56 +194,60 @@ export function ActivityLog({
                 </td>
               </tr>
             )}
-            {pageData.map((a) => (
-              <tr
-                key={a.run_id}
-                tabIndex={onSelectActivity ? 0 : undefined}
-                aria-selected={selectedActivity?.run_id === a.run_id}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    onSelectActivity?.(
-                      selectedActivity?.run_id === a.run_id ? null : a
-                    );
-                  }
-                }}
-                onClick={() =>
-                  onSelectActivity?.(
-                    selectedActivity?.run_id === a.run_id ? null : a
-                  )
-                }
-                className={`cursor-pointer border-b border-[var(--color-border)]/30 transition-colors ${
-                  selectedActivity?.run_id === a.run_id
-                    ? 'border-l-2 border-l-[var(--color-accent)] bg-[var(--color-accent)]/10'
-                    : 'hover:bg-[var(--color-bg)]'
-                }`}
-              >
-                <td className="py-3 text-[var(--color-muted)]">
-                  {a.start_date_local.slice(0, 16).replace('T', ' ')}
-                </td>
-                <td className="py-3">
-                  <span className="text-[var(--color-muted)]">
-                    {typeIcon(a.type)} {a.type}
-                  </span>
-                </td>
-                <td className="py-3">{a.name || t('run')}</td>
-                <td className="py-3 font-mono font-medium">
-                  {(a.distance / 1000).toFixed(1)}
-                  <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
-                    km
-                  </span>
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {formatDuration(a.moving_time)}
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {formatPace(a.average_speed)}
-                </td>
-                <td className="py-3 text-[var(--color-muted)]">
-                  {a.average_heartrate ? Math.round(a.average_heartrate) : '--'}
-                </td>
-              </tr>
-            ))}
+            {pageData.map((a) => {
+              const isSelected = selectedId === a.run_id;
+              return (
+                <tr
+                  key={a.run_id}
+                  tabIndex={onSelectActivity ? 0 : undefined}
+                  aria-selected={isSelected}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSelectActivity?.(isSelected ? null : a);
+                    }
+                  }}
+                  onClick={() => onSelectActivity?.(isSelected ? null : a)}
+                  className={`cursor-pointer border-b border-[var(--color-border)]/30 transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--color-accent)]/8'
+                      : 'hover:bg-[var(--color-bg)]'
+                  }`}
+                >
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {a.start_date_local.slice(0, 16).replace('T', ' ')}
+                  </td>
+                  <td className="py-3">
+                    <span className="text-[var(--color-muted)]">
+                      {TYPE_ICONS[a.type] ?? '📌'}{' '}
+                      {TYPE_LABELS[a.type]?.[locale] ?? a.type}
+                    </span>
+                  </td>
+                  <td className="py-3">{a.name || t('run')}</td>
+                  <td
+                    className={`py-3 font-mono font-medium ${
+                      isSelected ? 'text-[var(--color-accent)]' : ''
+                    }`}
+                  >
+                    {(a.distance / 1000).toFixed(1)}
+                    <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
+                      km
+                    </span>
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {formatDuration(getActivityMovingSeconds(a))}
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {formatPace(a.average_speed)}
+                  </td>
+                  <td className="py-3 text-[var(--color-muted)]">
+                    {a.average_heartrate
+                      ? Math.round(a.average_heartrate)
+                      : '--'}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -244,6 +255,7 @@ export function ActivityLog({
       {/* Pagination */}
       <div className="mt-4 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
         <button
+          type="button"
           aria-label={
             locale === 'zh' ? '上一页活动' : 'Previous activities page'
           }
@@ -258,6 +270,7 @@ export function ActivityLog({
           {t('pages')}
         </span>
         <button
+          type="button"
           aria-label={locale === 'zh' ? '下一页活动' : 'Next activities page'}
           onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
           disabled={page >= totalPages - 1}
@@ -268,4 +281,4 @@ export function ActivityLog({
       </div>
     </div>
   );
-}
+});

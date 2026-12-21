@@ -5,9 +5,9 @@ import {
   type LazyExoticComponent,
 } from 'react';
 import { LocaleProvider, useLocale } from './hooks/useLocale';
-import { THEME_PRESET } from './config';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ThemeProvider } from './core/theme';
+import { ThemePresetProvider, useThemePreset } from './core/themePreset';
 
 // 主题注册表 — 新增主题时在此处注册，并在 src/themes/ 下创建对应文件夹
 const themes: Record<string, LazyExoticComponent<ComponentType>> = {
@@ -17,7 +17,20 @@ const themes: Record<string, LazyExoticComponent<ComponentType>> = {
   // 'my-theme': lazy(() => import('./themes/my-theme')),
 };
 
-const ThemeComponent = themes[THEME_PRESET] ?? themes.dashboard;
+function ThemeContent() {
+  const { preset } = useThemePreset();
+  const ThemeComponent = themes[preset] ?? themes.dashboard;
+
+  return (
+    <>
+      <ErrorBoundary>
+        <Suspense fallback={<AppLoading />}>
+          <ThemeComponent key={preset} />
+        </Suspense>
+      </ErrorBoundary>
+    </>
+  );
+}
 
 function AppLoading() {
   const { t } = useLocale();
@@ -43,11 +56,9 @@ export default function App() {
   return (
     <ThemeProvider>
       <LocaleProvider>
-        <ErrorBoundary>
-          <Suspense fallback={<AppLoading />}>
-            <ThemeComponent />
-          </Suspense>
-        </ErrorBoundary>
+        <ThemePresetProvider>
+          <ThemeContent />
+        </ThemePresetProvider>
       </LocaleProvider>
     </ThemeProvider>
   );

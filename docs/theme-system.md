@@ -15,7 +15,9 @@ const themes: Record<string, React.LazyExoticComponent<React.ComponentType>> = {
 }
 ```
 
-构建时，`config.yml` 中的 `theme_preset` 决定加载哪个主题。所有主题共享核心层 (`src/core/`)——类型、i18n 翻译、活动数据钩子和语言工具。
+`config.yml` 中的 `theme_preset` 决定默认界面主题（仅在用户从未手动切换过主题时生效；未设置时默认 `dashboard`），两个内置主题都会包含在同一个构建产物中（懒加载分包）。深/浅色模式默认遵循 `config.yml` 中的 `theme`（`dark` | `light` | `system`，未设置时默认 `dark`），仅当用户手动切换深/浅色后写入 `localStorage`（键名 `theme`）并在之后优先于配置值。页面顶部栏的切换器（Dashboard 顶栏、Classic 顶栏及 Classic 汇总页顶部工具栏）可以随时在 Dashboard 和 Classic 之间实时切换，选择会保存在 `localStorage`（键名 `theme-preset`）中，刷新后保持；也可以通过 URL 参数 `?theme=dashboard` 或 `?theme=classic` 指定主题。切换时会自动映射到目标主题支持的页面路径（如 `summary` 保留，`tracks` 切到 Classic 时回到首页）。所有主题共享核心层 (`src/core/`)——类型、i18n 翻译、活动数据钩子、深浅色模式和语言工具。
+
+新增的内置主题如需支持运行时切换，在 `src/core/themePreset.tsx` 的 `THEME_PRESETS` 中登记名称即可出现在切换器中；未登记或自定义名称仍可通过 `theme_preset` 或 `localStorage` 作为默认主题加载。
 
 ## 内置主题
 
@@ -43,7 +45,7 @@ Dashboard 主题是为跑者设计的现代化单页布局，提供丰富的小�
 
 Classic 主题保留了原始的多页面布局，每个视图有独立路由。使用 `react-router-dom` 导航和 `react-map-gl` 地图。如果你更喜欢原始风格，或从 v2.x 升级，推荐选择此主题。
 
-> **注意：** 如果你从 v2.x 升级，可在 `config.yml` 中设置 `theme_preset: classic`。
+> **注意：** 如果你从 v2.x 升级并希望默认使用旧版布局，可在 `config.yml` 中设置 `theme_preset: classic`，或直接在页面顶部切换到「经典版」。Classic 的样式作用域限定在 `.classic-theme` 内，切换回其他主题时不会残留全局样式。
 
 ## 创建自定义主题
 
@@ -75,7 +77,7 @@ const themes = {
 }
 ```
 
-5. 在 `config.yml` 中设置 `theme_preset: minimal`
+5. （可选）在 `config.yml` 中设置 `theme_preset: minimal` 作为默认主题；若希望它也出现在页面顶部的切换器中，将 `'minimal'` 加入 `src/core/themePreset.tsx` 的 `THEME_PRESETS`
 
 ## 共享核心层 API
 

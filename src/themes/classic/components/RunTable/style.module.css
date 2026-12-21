@@ -44,13 +44,38 @@
     }
 
     .sortableHeader {
-      cursor: pointer;
       user-select: none;
       transition: color 0.2s ease;
     }
 
-    .sortableHeader:hover {
+    .sortableHeader:hover,
+    .sortableHeaderActive {
       color: var(--color-primary);
+    }
+
+    .sortButton {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 0.25rem 0.35rem;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .sortButton:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+
+    .sortArrow {
+      display: inline-block;
+      width: 0.8em;
+      text-align: left;
     }
 
     :is(th):first-child {
@@ -73,6 +98,11 @@
   :is(th, td):last-child {
     text-align: right;
   }
+}
+
+.runRow:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
 }
 
 .runRow {

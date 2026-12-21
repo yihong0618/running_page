@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import useActivities from '../../hooks/useActivities';
 import styles from './style.module.css';
 
@@ -9,11 +10,22 @@ const RunMapButtons = ({
   thisYear: string;
 }) => {
   const { years } = useActivities();
+  const barRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const bar = barRef.current;
+    const active = bar?.querySelector('button[aria-pressed="true"]');
+    if (!bar || !active) return;
+    const { left, right } = active.getBoundingClientRect();
+    const bounds = bar.getBoundingClientRect();
+    if (left < bounds.left || right > bounds.right) {
+      bar.scrollLeft += (left + right - bounds.left - bounds.right) / 2;
+    }
+  }, [thisYear]);
   const yearsButtons = years.slice();
   yearsButtons.push('Total');
 
   return (
-    <ul className={styles.buttons}>
+    <ul ref={barRef} className={styles.buttons}>
       {yearsButtons.map((year) => (
         <li key={`${year}button`} className="inline-block">
           <button

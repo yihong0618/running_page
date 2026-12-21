@@ -58,23 +58,23 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
-.route-map .mapboxgl-ctrl-group {
+.route-map .maplibregl-ctrl-group {
   overflow: hidden;
   border: 1px solid var(--color-border);
   background: var(--color-card);
   box-shadow: 0 2px 8px #0002;
 }
-.route-map .mapboxgl-ctrl-group button {
+.route-map .maplibregl-ctrl-group button {
   width: 36px;
   height: 36px;
 }
-.route-map .mapboxgl-ctrl-group button + button {
+.route-map .maplibregl-ctrl-group button + button {
   border-color: var(--color-border);
 }
-.route-map .mapboxgl-ctrl-group button:hover {
+.route-map .maplibregl-ctrl-group button:hover {
   background: var(--color-bg);
 }
-.dark .route-map .mapboxgl-ctrl-icon {
+.dark .route-map .maplibregl-ctrl-icon {
   filter: invert(1);
 }
 .route-map-empty {
@@ -85,4 +85,45 @@
   pointer-events: none;
   background: color-mix(in srgb, var(--color-card) 75%, transparent);
   font-size: 13px;
+}
+
+.route-map .maplibregl-ctrl-scale {
+  border-color: var(--color-muted);
+  color: var(--color-muted);
+  background: color-mix(in srgb, var(--color-card) 85%, transparent);
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+}
+
+.route-map .maplibregl-ctrl-attrib {
+  max-width: calc(100% - 108px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-card) 88%, transparent);
+  color: var(--color-muted);
+  font-size: 9px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.route-map .maplibregl-ctrl-attrib a {
+  color: var(--color-muted);
+}
+
+.route-map
+  .maplibregl-ctrl-attrib.maplibregl-compact
+  .maplibregl-ctrl-attrib-inner {
+  display: none;
+}
+
+.route-map
+  .maplibregl-ctrl-attrib.maplibregl-compact:hover
+  .maplibregl-ctrl-attrib-inner,
+.route-map
+  .maplibregl-ctrl-attrib.maplibregl-compact.maplibregl-attrib-empty
+  .maplibregl-ctrl-attrib-inner {
+  display: inline;
 }

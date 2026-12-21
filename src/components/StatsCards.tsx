@@ -1,7 +1,14 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Activity, SportFilter } from '../types';
-import { formatDistance, parseMovingTime } from '../hooks/useActivities';
+import { formatDistance } from '../hooks/useActivities';
+import {
+  civilToEpochDay,
+  dayOfYear as getDayOfYear,
+  getActivityIndex,
+  simpleWeekKeyFromYMD,
+} from '../core/activityIndex';
 import { useLocale } from '../hooks/useLocale';
+import { useTheme } from '../hooks/useTheme';
 import { GOALS, DEFAULT_GOAL } from '../config';
 
 interface StatsCardsProps {
@@ -12,6 +19,25 @@ interface StatsCardsProps {
   onSelectActivity: (a: Activity) => void;
 }
 
+function toLocalDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function dayColor(acts: Activity[], dark: boolean): string {
+  if (acts.length === 0) return '';
+  let maxDist = -1;
+  let domType = acts[0].type;
+  for (let i = 0; i < acts.length; i++) {
+    if (acts[i].distance > maxDist) {
+      maxDist = acts[i].distance;
+      domType = acts[i].type;
+    }
+  }
+  if (!dark) return domType === 'Run' ? '#2f739b' : '#5c7c8d';
+  if (domType === 'Run') return '#f97316';
+  return 'var(--color-text)';
+}
+
 export const StatsCards = memo(function StatsCards({
   activities,
   allActivities,
@@ -20,8 +46,8 @@ export const StatsCards = memo(function StatsCards({
   onSelectActivity,
 }: StatsCardsProps) {
   const { t, locale } = useLocale();
+  const { dark } = useTheme();
   const goal = GOALS[filter] ?? DEFAULT_GOAL;
-  // For Gym, goals are in minutes; for others, goals are in km → convert to meters
   const yearGoalMeters = goal.unit === 'time' ? 0 : goal.yearly * 1000;
   const monthGoalMeters = goal.unit === 'time' ? 0 : goal.monthly * 1000;
   const weekGoalMeters = goal.unit === 'time' ? 0 : goal.weekly * 1000;
@@ -29,186 +55,138 @@ export const StatsCards = memo(function StatsCards({
   const monthGoalMins = goal.unit === 'time' ? goal.monthly : 0;
   const weekGoalMins = goal.unit === 'time' ? goal.weekly : 0;
 
-  // Current year stats (for yearly goal)
   const [now] = useState(() => new Date());
-  const currentYear = year ?? now.getFullYear();
-  const yearActivities = activities.filter((a) => {
-    const d = new Date(a.start_date_local);
-    return d.getFullYear() === currentYear;
-  });
-  const yearDistance = yearActivities.reduce((s, a) => s + a.distance, 0);
-  const yearCount = yearActivities.length;
-  const yearSeconds = yearActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
 
-  // Last year same period comparison
-  const dayOfYear = Math.floor(
-    (now.getTime() - new Date(now.getFullYear(), 0, 1).getTime()) / 86400000
-  );
-  const lastYearActivities = allActivities.filter((a) => {
-    const d = new Date(a.start_date_local);
-    if (d.getFullYear() !== currentYear - 1) return false;
-    if (filter !== 'all' && a.type !== filter) return false;
-    const aDayOfYear = Math.floor(
-      (d.getTime() - new Date(d.getFullYear(), 0, 1).getTime()) / 86400000
-    );
-    return aDayOfYear <= dayOfYear;
-  });
-  const lastYearDistance = lastYearActivities.reduce(
-    (s, a) => s + a.distance,
-    0
-  );
-  const lastYearSeconds = lastYearActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-  // Unit-aware diff: seconds in time mode, meters in distance mode
-  const yearDiff =
-    goal.unit === 'time'
-      ? yearSeconds - lastYearSeconds
-      : yearDistance - lastYearDistance;
+  // All heavy metrics memoized — dark mode / locale toggles do ZERO recomputation!
+  const stats = useMemo(() => {
+    const nowY = now.getFullYear();
+    const nowM0 = now.getMonth();
+    const nowD = now.getDate();
+    const nowEpochDay = civilToEpochDay(nowY, nowM0, nowD);
+    const nowDoy = getDayOfYear(nowY, nowM0, nowD);
+    const currentYear = year ?? nowY;
 
-  // Current month stats — always reflects the current calendar month,
-  // independent of the year selected for the yearly card (H2 fix).
-  const monthActivities = allActivities.filter((a) => {
-    const d = new Date(a.start_date_local);
+    const lastMonthTargetM0 = nowM0 === 0 ? 11 : nowM0 - 1;
+    const lastMonthTargetY = nowM0 === 0 ? nowY - 1 : nowY;
+
+    const todayIdx = (now.getDay() + 6) % 7; // Mon=0 … Sun=6
+    const weekStartEpochDay = nowEpochDay - todayIdx;
+    const lastWeekStartEpochDay = weekStartEpochDay - 7;
+    const lastWeekEndSec =
+      (nowEpochDay - 7) * 86400 +
+      now.getHours() * 3600 +
+      now.getMinutes() * 60 +
+      now.getSeconds();
+
+    // 1. Single pass over `activities` for selected-year stats + visual week days
+    const actIdx = getActivityIndex(activities);
+    let yearDistance = 0;
+    let yearCount = 0;
+    let yearSeconds = 0;
+    const visualWeekBuckets: Activity[][] = [[], [], [], [], [], [], []];
+
+    for (let i = 0; i < actIdx.length; i++) {
+      const a = activities[i];
+      if (actIdx.years[i] === currentYear) {
+        yearDistance += a.distance;
+        yearCount++;
+        yearSeconds += actIdx.movingSecs[i];
+      }
+      const ed = actIdx.epochDays[i];
+      const rel = ed - weekStartEpochDay;
+      if (rel >= 0 && rel < 7) {
+        visualWeekBuckets[rel].push(a);
+      }
+    }
+
+    // 2. Single pass over `allActivities` for last-year, current/last month, current/last week
+    const allIdx = getActivityIndex(allActivities);
+    let lastYearDistance = 0;
+    let lastYearSeconds = 0;
+    let monthDistance = 0;
+    let monthCount = 0;
+    let monthSeconds = 0;
+    let lastMonthDistance = 0;
+    let lastMonthSeconds = 0;
+    let weekDistance = 0;
+    let weekCount = 0;
+    let weekSeconds = 0;
+    let lastWeekDistance = 0;
+    let lastWeekSeconds = 0;
+
+    const checkFilter = filter !== 'all';
+    for (let i = 0; i < allIdx.length; i++) {
+      const a = allActivities[i];
+      if (checkFilter && a.type !== filter) continue;
+
+      const y = allIdx.years[i];
+      const m0 = allIdx.months[i];
+      const d = allIdx.days[i];
+      const ed = allIdx.epochDays[i];
+      const secs = allIdx.movingSecs[i];
+      const dist = a.distance;
+
+      if (y === currentYear - 1 && allIdx.dayOfYears[i] <= nowDoy) {
+        lastYearDistance += dist;
+        lastYearSeconds += secs;
+      }
+
+      if (y === nowY && m0 === nowM0) {
+        monthDistance += dist;
+        monthCount++;
+        monthSeconds += secs;
+      } else if (
+        y === lastMonthTargetY &&
+        m0 === lastMonthTargetM0 &&
+        d <= nowD
+      ) {
+        lastMonthDistance += dist;
+        lastMonthSeconds += secs;
+      }
+
+      if (ed >= weekStartEpochDay) {
+        weekDistance += dist;
+        weekCount++;
+        weekSeconds += secs;
+      } else if (
+        ed >= lastWeekStartEpochDay &&
+        allIdx.dateSecs[i] <= lastWeekEndSec
+      ) {
+        lastWeekDistance += dist;
+        lastWeekSeconds += secs;
+      }
+    }
+
+    // 3. O(streak) current day streak from pre-sorted unique epoch days
+    const uniqueDays = actIdx.sortedUniqueEpochDaysDesc;
+    let currentStreak = 0;
     if (
-      d.getFullYear() !== now.getFullYear() ||
-      d.getMonth() !== now.getMonth()
-    )
-      return false;
-    if (filter !== 'all' && a.type !== filter) return false;
-    return true;
-  });
-  const monthDistance = monthActivities.reduce((s, a) => s + a.distance, 0);
-  const monthCount = monthActivities.length;
-  const monthSeconds = monthActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-
-  // Last month same period comparison
-  const lastMonthActivities = allActivities.filter((a) => {
-    const d = new Date(a.start_date_local);
-    const targetMonth = now.getMonth() === 0 ? 11 : now.getMonth() - 1;
-    const targetYear =
-      now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
-    if (d.getFullYear() !== targetYear || d.getMonth() !== targetMonth)
-      return false;
-    if (filter !== 'all' && a.type !== filter) return false;
-    return d.getDate() <= now.getDate();
-  });
-  const lastMonthDistance = lastMonthActivities.reduce(
-    (s, a) => s + a.distance,
-    0
-  );
-  const lastMonthSeconds = lastMonthActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-  const monthDiff =
-    goal.unit === 'time'
-      ? monthSeconds - lastMonthSeconds
-      : monthDistance - lastMonthDistance;
-
-  // Current week stats — week starts on Monday
-  const dayOfWeek = now.getDay(); // 0=Sun
-  const daysSinceMon = (dayOfWeek + 6) % 7; // Mon=0 … Sun=6
-  const weekStart = new Date(now.getTime() - daysSinceMon * 86400000);
-  weekStart.setHours(0, 0, 0, 0);
-  const weekActivities = allActivities.filter((a) => {
-    const d = new Date(a.start_date_local);
-    if (d < weekStart) return false;
-    if (filter !== 'all' && a.type !== filter) return false;
-    return true;
-  });
-  const weekDistance = weekActivities.reduce((s, a) => s + a.distance, 0);
-  const weekCount = weekActivities.length;
-  const weekSeconds = weekActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-
-  // Last week same period comparison
-  const lastWeekStart = new Date(weekStart.getTime() - 7 * 86400000);
-  const lastWeekSamePoint = new Date(now.getTime() - 7 * 86400000);
-  const lastWeekActivities = allActivities.filter((a) => {
-    const d = new Date(a.start_date_local);
-    if (d < lastWeekStart || d > lastWeekSamePoint) return false;
-    if (filter !== 'all' && a.type !== filter) return false;
-    return true;
-  });
-  const lastWeekDistance = lastWeekActivities.reduce(
-    (s, a) => s + a.distance,
-    0
-  );
-  const lastWeekSeconds = lastWeekActivities.reduce(
-    (s, a) => s + parseMovingTime(a.moving_time),
-    0
-  );
-  const weekDiff =
-    goal.unit === 'time'
-      ? weekSeconds - lastWeekSeconds
-      : weekDistance - lastWeekDistance;
-
-  // Use local date string to avoid UTC offset issues
-  function toLocalDateStr(d: Date): string {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  }
-
-  // Streak calculation (consecutive days with activity)
-  const sortedDates = [
-    ...new Set(activities.map((a) => a.start_date_local.slice(0, 10))),
-  ]
-    .sort()
-    .reverse();
-
-  let currentStreak = 0;
-  if (sortedDates.length > 0) {
-    const today = toLocalDateStr(now);
-    const yesterday = toLocalDateStr(new Date(now.getTime() - 86400000));
-    if (sortedDates[0] === today || sortedDates[0] === yesterday) {
-      let expected = sortedDates[0];
-      for (const dateStr of sortedDates) {
-        if (dateStr === expected) {
+      uniqueDays.length > 0 &&
+      (uniqueDays[0] === nowEpochDay || uniqueDays[0] === nowEpochDay - 1)
+    ) {
+      let expected = uniqueDays[0];
+      for (let i = 0; i < uniqueDays.length; i++) {
+        if (uniqueDays[i] === expected) {
           currentStreak++;
-          const prev = new Date(expected + 'T12:00:00');
-          prev.setDate(prev.getDate() - 1);
-          expected = toLocalDateStr(prev);
+          expected--;
         } else {
           break;
         }
       }
     }
-  }
 
-  // Week streak (consecutive weeks with activity) using simple week number
-  function getWeekNumber(d: Date): number {
-    const start = new Date(d.getFullYear(), 0, 1);
-    return Math.floor(
-      ((d.getTime() - start.getTime()) / 86400000 + start.getDay()) / 7
-    );
-  }
-
-  const weekSet = new Set(
-    activities.map((a) => {
-      const d = new Date(a.start_date_local);
-      return `${d.getFullYear()}-${getWeekNumber(d)}`;
-    })
-  );
-
-  let currentWeekStreak = 0;
-  {
-    let d = new Date(now);
-    // Check current week first
-    const currKey = `${d.getFullYear()}-${getWeekNumber(d)}`;
-    if (weekSet.has(currKey)) {
-      // Count backwards from current week
+    // 4. O(streak) current week streak from pre-indexed weekKeySet
+    const weekSet = actIdx.weekKeySet;
+    let currentWeekStreak = 0;
+    const countBackWeeks = (startDate: Date) => {
       const seen = new Set<string>();
+      let d = startDate;
       while (true) {
-        const key = `${d.getFullYear()}-${getWeekNumber(d)}`;
+        const key = simpleWeekKeyFromYMD(
+          d.getFullYear(),
+          d.getMonth(),
+          d.getDate()
+        );
         if (weekSet.has(key) && !seen.has(key)) {
           seen.add(key);
           currentWeekStreak++;
@@ -217,110 +195,75 @@ export const StatsCards = memo(function StatsCards({
           break;
         }
       }
+    };
+    const currWeekKey = simpleWeekKeyFromYMD(nowY, nowM0, nowD);
+    if (weekSet.has(currWeekKey)) {
+      countBackWeeks(now);
     } else {
-      // Try last week
-      d = new Date(now.getTime() - 7 * 86400000);
-      if (weekSet.has(`${d.getFullYear()}-${getWeekNumber(d)}`)) {
-        const seen = new Set<string>();
-        while (true) {
-          const key = `${d.getFullYear()}-${getWeekNumber(d)}`;
-          if (weekSet.has(key) && !seen.has(key)) {
-            seen.add(key);
-            currentWeekStreak++;
-            d = new Date(d.getTime() - 7 * 86400000);
-          } else {
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  // Longest streak ever
-  let longestStreak = 0;
-  if (sortedDates.length > 0) {
-    const ascending = [...sortedDates].reverse();
-    let streak = 1;
-    for (let i = 1; i < ascending.length; i++) {
-      const prev = new Date(ascending[i - 1] + 'T00:00:00');
-      const curr = new Date(ascending[i] + 'T00:00:00');
-      const diff = (curr.getTime() - prev.getTime()) / 86400000;
-      if (diff === 1) {
-        streak++;
-      } else {
-        longestStreak = Math.max(longestStreak, streak);
-        streak = 1;
-      }
-    }
-    longestStreak = Math.max(longestStreak, streak);
-  }
-
-  // Longest week streak - iterate all weeks from earliest to latest
-  let longestWeekStreak = 0;
-  {
-    // Get all activity dates, find range, check each week
-    if (activities.length > 0) {
-      const earliest = new Date(
-        Math.min(
-          ...activities.map((a) => new Date(a.start_date_local).getTime())
+      const prevWeek = new Date(now.getTime() - 7 * 86400000);
+      if (
+        weekSet.has(
+          simpleWeekKeyFromYMD(
+            prevWeek.getFullYear(),
+            prevWeek.getMonth(),
+            prevWeek.getDate()
+          )
         )
-      );
-      const latest = new Date(
-        Math.max(
-          ...activities.map((a) => new Date(a.start_date_local).getTime())
-        )
-      );
-      let streak = 0;
-      let d = new Date(earliest);
-      while (d <= latest) {
-        const key = `${d.getFullYear()}-${getWeekNumber(d)}`;
-        if (weekSet.has(key)) {
-          streak++;
-          longestWeekStreak = Math.max(longestWeekStreak, streak);
-        } else {
-          streak = 0;
-        }
-        d = new Date(d.getTime() + 7 * 86400000);
+      ) {
+        countBackWeeks(prevWeek);
       }
     }
-  }
 
-  const formatHours = (secs: number) => {
-    const h = (secs / 3600).toFixed(1);
-    return `${h}h`;
-  };
+    const visualWeekStartMs = now.getTime() - todayIdx * 86400000;
+    const weekDays = Array.from({ length: 7 }, (_, i) => {
+      const date = new Date(visualWeekStartMs + i * 86400000);
+      const dayActs = visualWeekBuckets[i];
+      return {
+        key: toLocalDateStr(date),
+        day: date.getDate(),
+        hasActivity: dayActs.length > 0,
+        isToday: i === todayIdx,
+        isPast: i <= todayIdx,
+        acts: dayActs,
+      };
+    });
 
+    return {
+      yearDistance,
+      yearCount,
+      yearSeconds,
+      yearDiff:
+        goal.unit === 'time'
+          ? yearSeconds - lastYearSeconds
+          : yearDistance - lastYearDistance,
+      monthDistance,
+      monthCount,
+      monthSeconds,
+      monthDiff:
+        goal.unit === 'time'
+          ? monthSeconds - lastMonthSeconds
+          : monthDistance - lastMonthDistance,
+      weekDistance,
+      weekCount,
+      weekSeconds,
+      weekDiff:
+        goal.unit === 'time'
+          ? weekSeconds - lastWeekSeconds
+          : weekDistance - lastWeekDistance,
+      currentStreak,
+      currentWeekStreak,
+      longestStreak: actIdx.longestDayStreak,
+      longestWeekStreak: actIdx.longestWeekStreak,
+      weekDays,
+    };
+  }, [activities, allActivities, year, filter, goal.unit, now]);
+
+  const formatHours = (secs: number) => `${(secs / 3600).toFixed(1)}h`;
   const unit = filter === 'Run' ? t('runs') : t('activities');
-
-  const todayIdx = (now.getDay() + 6) % 7; // Mon=0 … Sun=6
-  const visualWeekStart = new Date(now.getTime() - todayIdx * 86400000);
   const weekLabels =
     locale === 'zh'
       ? ['一', '二', '三', '四', '五', '六', '日']
       : ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-
-  function dayColor(acts: Activity[]): string {
-    if (acts.length === 0) return '';
-    const sorted = [...acts].sort((a, b) => b.distance - a.distance);
-    const type = sorted[0].type;
-    if (type === 'Run') return '#f97316';
-    return 'var(--color-text)';
-  }
-
-  const weekDays = Array.from({ length: 7 }, (_, i) => {
-    const date = new Date(visualWeekStart.getTime() + i * 86400000);
-    const key = toLocalDateStr(date);
-    const dayActs = activities.filter(
-      (a) => a.start_date_local.slice(0, 10) === key
-    );
-    return {
-      key,
-      day: date.getDate(),
-      hasActivity: dayActs.length > 0,
-      isToday: i === todayIdx,
-      acts: dayActs,
-    };
-  });
 
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-[1fr_1fr_1fr_1.6fr]">
@@ -344,8 +287,8 @@ export const StatsCards = memo(function StatsCards({
         </p>
         <p className="font-mono text-3xl font-bold whitespace-nowrap">
           {goal.unit === 'time'
-            ? formatHours(yearSeconds)
-            : formatDistance(yearDistance)}
+            ? formatHours(stats.yearSeconds)
+            : formatDistance(stats.yearDistance)}
           <span className="ml-1 text-base font-normal text-[var(--color-muted)]">
             /{' '}
             {goal.unit === 'time'
@@ -357,7 +300,7 @@ export const StatsCards = memo(function StatsCards({
           <div
             className="h-full rounded-full bg-[var(--color-accent)] transition-all"
             style={{
-              width: `${Math.min(goal.unit === 'time' ? (yearSeconds / (yearGoalMins * 60)) * 100 : (yearDistance / yearGoalMeters) * 100, 100)}%`,
+              width: `${Math.min(goal.unit === 'time' ? (stats.yearSeconds / (yearGoalMins * 60)) * 100 : (stats.yearDistance / yearGoalMeters) * 100, 100)}%`,
             }}
           />
         </div>
@@ -376,17 +319,17 @@ export const StatsCards = memo(function StatsCards({
                 d="M13 10V3L4 14h7v7l9-11h-7z"
               />
             </svg>
-            {yearCount} {unit}
+            {stats.yearCount} {unit}
           </span>
-          <span>{formatHours(yearSeconds)}</span>
+          <span>{formatHours(stats.yearSeconds)}</span>
         </div>
         <p
-          className={`mt-1.5 text-xs ${yearDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
+          className={`mt-1.5 text-xs ${stats.yearDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
         >
-          {yearDiff >= 0 ? '↗' : '↘'}{' '}
+          {stats.yearDiff >= 0 ? '↗' : '↘'}{' '}
           {goal.unit === 'time'
-            ? formatHours(Math.abs(yearDiff))
-            : `${formatDistance(Math.abs(yearDiff))} km`}{' '}
+            ? formatHours(Math.abs(stats.yearDiff))
+            : `${formatDistance(Math.abs(stats.yearDiff))} km`}{' '}
           {t('vsLastYear')}
         </p>
       </div>
@@ -411,8 +354,8 @@ export const StatsCards = memo(function StatsCards({
         </p>
         <p className="font-mono text-3xl font-bold whitespace-nowrap">
           {goal.unit === 'time'
-            ? formatHours(monthSeconds)
-            : formatDistance(monthDistance)}
+            ? formatHours(stats.monthSeconds)
+            : formatDistance(stats.monthDistance)}
           <span className="ml-1 text-base font-normal text-[var(--color-muted)]">
             /{' '}
             {goal.unit === 'time'
@@ -424,7 +367,7 @@ export const StatsCards = memo(function StatsCards({
           <div
             className="h-full rounded-full bg-[var(--color-accent)] transition-all"
             style={{
-              width: `${Math.min(goal.unit === 'time' ? (monthSeconds / (monthGoalMins * 60)) * 100 : (monthDistance / monthGoalMeters) * 100, 100)}%`,
+              width: `${Math.min(goal.unit === 'time' ? (stats.monthSeconds / (monthGoalMins * 60)) * 100 : (stats.monthDistance / monthGoalMeters) * 100, 100)}%`,
             }}
           />
         </div>
@@ -443,17 +386,17 @@ export const StatsCards = memo(function StatsCards({
                 d="M13 10V3L4 14h7v7l9-11h-7z"
               />
             </svg>
-            {monthCount} {unit}
+            {stats.monthCount} {unit}
           </span>
-          <span>{formatHours(monthSeconds)}</span>
+          <span>{formatHours(stats.monthSeconds)}</span>
         </div>
         <p
-          className={`mt-1.5 text-xs ${monthDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
+          className={`mt-1.5 text-xs ${stats.monthDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
         >
-          {monthDiff >= 0 ? '↗' : '↘'}{' '}
+          {stats.monthDiff >= 0 ? '↗' : '↘'}{' '}
           {goal.unit === 'time'
-            ? formatHours(Math.abs(monthDiff))
-            : `${formatDistance(Math.abs(monthDiff))} km`}{' '}
+            ? formatHours(Math.abs(stats.monthDiff))
+            : `${formatDistance(Math.abs(stats.monthDiff))} km`}{' '}
           {t('vsLastMonth')}
         </p>
       </div>
@@ -478,8 +421,8 @@ export const StatsCards = memo(function StatsCards({
         </p>
         <p className="font-mono text-3xl font-bold whitespace-nowrap">
           {goal.unit === 'time'
-            ? formatHours(weekSeconds)
-            : formatDistance(weekDistance)}
+            ? formatHours(stats.weekSeconds)
+            : formatDistance(stats.weekDistance)}
           <span className="ml-1 text-base font-normal text-[var(--color-muted)]">
             / {goal.unit === 'time' ? `${weekGoalMins}m` : `${goal.weekly} km`}
           </span>
@@ -488,7 +431,7 @@ export const StatsCards = memo(function StatsCards({
           <div
             className="h-full rounded-full bg-[var(--color-accent)] transition-all"
             style={{
-              width: `${Math.min(goal.unit === 'time' ? (weekSeconds / (weekGoalMins * 60)) * 100 : (weekDistance / weekGoalMeters) * 100, 100)}%`,
+              width: `${Math.min(goal.unit === 'time' ? (stats.weekSeconds / (weekGoalMins * 60)) * 100 : (stats.weekDistance / weekGoalMeters) * 100, 100)}%`,
             }}
           />
         </div>
@@ -507,17 +450,17 @@ export const StatsCards = memo(function StatsCards({
                 d="M13 10V3L4 14h7v7l9-11h-7z"
               />
             </svg>
-            {weekCount} {unit}
+            {stats.weekCount} {unit}
           </span>
-          <span>{formatHours(weekSeconds)}</span>
+          <span>{formatHours(stats.weekSeconds)}</span>
         </div>
         <p
-          className={`mt-1.5 text-xs ${weekDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
+          className={`mt-1.5 text-xs ${stats.weekDiff >= 0 ? 'text-emerald-500' : 'text-red-400'}`}
         >
-          {weekDiff >= 0 ? '↗' : '↘'}{' '}
+          {stats.weekDiff >= 0 ? '↗' : '↘'}{' '}
           {goal.unit === 'time'
-            ? formatHours(Math.abs(weekDiff))
-            : `${formatDistance(Math.abs(weekDiff))} km`}{' '}
+            ? formatHours(Math.abs(stats.weekDiff))
+            : `${formatDistance(Math.abs(stats.weekDiff))} km`}{' '}
           {locale === 'zh' ? 'vs 上周同期' : 'vs last week'}
         </p>
       </div>
@@ -547,7 +490,7 @@ export const StatsCards = memo(function StatsCards({
         </p>
         <div className="flex items-baseline gap-3">
           <p className="font-mono text-3xl font-bold">
-            {currentStreak}
+            {stats.currentStreak}
             <span className="ml-1 text-base font-normal text-[var(--color-muted)]">
               {t('days')}
             </span>
@@ -555,19 +498,18 @@ export const StatsCards = memo(function StatsCards({
         </div>
 
         {/* Week days visual */}
-
         <div className="mt-3 flex items-center gap-2">
           <div className="flex shrink-0 flex-col items-center gap-0">
             <div className="relative h-9 w-9">
               <svg
-                className="h-9 w-9 text-[#f97316]"
+                className={`h-9 w-9 ${dark ? 'text-[#f97316]' : 'text-[#0c4a6e]'}`}
                 viewBox="0 0 24 24"
                 fill="currentColor"
               >
                 <path d="M12 23c-3.866 0-7-3.134-7-7 0-2.468 1.5-5.093 3.03-6.97.44-.54 1.47-.36 1.64.3.17.66.54 1.44 1.13 2.07.26-.94.76-2.06 1.57-3.04.81-.98 1.49-2.09 1.78-3.36.12-.53.71-.78 1.15-.46C17.09 6.46 19 9.58 19 13.5c0 5.247-3.134 9.5-7 9.5z" />
               </svg>
               <span className="absolute right-0 bottom-[18%] left-0 flex items-center justify-center text-[9px] leading-none font-bold text-white">
-                {currentWeekStreak}
+                {stats.currentWeekStreak}
               </span>
             </div>
             <span className="-mt-0.5 text-[11px] font-medium text-[var(--color-muted)]">
@@ -575,10 +517,8 @@ export const StatsCards = memo(function StatsCards({
             </span>
           </div>
           <div className="flex flex-1 items-center gap-1.5">
-            {weekDays.map((wd, i) => {
-              const isPast =
-                new Date(visualWeekStart.getTime() + i * 86400000) <= now;
-              const color = dayColor(wd.acts);
+            {stats.weekDays.map((wd, i) => {
+              const color = dayColor(wd.acts, dark);
               return (
                 <div
                   key={wd.key}
@@ -612,7 +552,7 @@ export const StatsCards = memo(function StatsCards({
                         ? 'text-white hover:opacity-70'
                         : wd.isToday
                           ? 'text-[var(--color-text)] ring-1 ring-[var(--color-text)]'
-                          : isPast
+                          : wd.isPast
                             ? 'bg-[var(--color-border)] text-[var(--color-muted)]'
                             : 'text-[var(--color-muted)]'
                     }`}
@@ -640,8 +580,8 @@ export const StatsCards = memo(function StatsCards({
               d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"
             />
           </svg>
-          {t('longest')}: {longestStreak} {t('days')} / {longestWeekStreak}{' '}
-          {t('weeks')}
+          {t('longest')}: {stats.longestStreak} {t('days')} /{' '}
+          {stats.longestWeekStreak} {t('weeks')}
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { Activity } from '../utils/utils';
 import { locationForRun, titleForRun } from '../utils/utils';
-import activitiesUrl from '@/static/activities.json?url';
+import { getActivityDataWithPolylines } from '@core/hooks/useActivities';
 import { COUNTRY_STANDARDIZATION } from '../static/city';
 
 interface ProcessedActivities {
@@ -14,72 +14,47 @@ interface ProcessedActivities {
   thisYear: string;
 }
 
+const countryStdCache = new Map<string, string>();
 const standardizeCountryName = (country: string): string => {
-  for (const [pattern, standardName] of COUNTRY_STANDARDIZATION) {
+  const cached = countryStdCache.get(country);
+  if (cached !== undefined) return cached;
+  let result = country;
+  for (let i = 0; i < COUNTRY_STANDARDIZATION.length; i++) {
+    const [pattern, standardName] = COUNTRY_STANDARDIZATION[i];
     if (country.includes(pattern)) {
-      return standardName;
+      result = standardName;
+      break;
     }
   }
-  return country;
-};
-
-let activityDataCache: Activity[] | null = null;
-let activityDataError: unknown = null;
-let activityDataPromise: Promise<Activity[]> | null = null;
-
-const loadActivityData = () => {
-  activityDataPromise ??= fetch(activitiesUrl)
-    .then((response) => {
-      if (!response.ok) {
-        throw new Error(`Failed to load activities: ${response.status}`);
-      }
-      return response.json() as Promise<Activity[]>;
-    })
-    .then((activityData) => {
-      activityDataCache = activityData;
-      return activityData;
-    })
-    .catch((error: unknown) => {
-      activityDataError = error;
-      throw error;
-    });
-
-  return activityDataPromise;
-};
-
-const getActivityData = () => {
-  if (activityDataError) throw activityDataError;
-  if (activityDataCache) return activityDataCache;
-  throw loadActivityData();
+  countryStdCache.set(country, result);
+  return result;
 };
 
 const processActivities = (activityData: Activity[]): ProcessedActivities => {
   const cities: Record<string, number> = {};
   const runPeriod: Record<string, number> = {};
-  const provinces: Set<string> = new Set();
-  const countries: Set<string> = new Set();
-  const years: Set<string> = new Set();
+  const provinces = new Set<string>();
+  const countries = new Set<string>();
+  const years = new Set<string>();
 
-  activityData.forEach((run) => {
+  for (let i = 0; i < activityData.length; i++) {
+    const run = activityData[i];
     const location = locationForRun(run);
 
     const periodName = titleForRun(run);
     if (periodName) {
-      runPeriod[periodName] = runPeriod[periodName]
-        ? runPeriod[periodName] + 1
-        : 1;
+      runPeriod[periodName] = (runPeriod[periodName] || 0) + 1;
     }
 
     const { city, province, country } = location;
     // drop only one char city
     if (city.length > 1) {
-      cities[city] = cities[city] ? cities[city] + run.distance : run.distance;
+      cities[city] = (cities[city] || 0) + run.distance;
     }
     if (province) provinces.add(province);
     if (country) countries.add(standardizeCountryName(country));
-    const year = run.start_date_local.slice(0, 4);
-    years.add(year);
-  });
+    years.add(run.start_date_local.slice(0, 4));
+  }
 
   const yearsArray = [...years].sort().reverse();
   const thisYear = yearsArray[0] || '';
@@ -111,7 +86,8 @@ const getProcessedActivities = (activityData: Activity[]) => {
 };
 
 const useActivities = () => {
-  const activityData = getActivityData();
+  // Share the unified split-loaded & hydrated Activity[] cache with Dashboard
+  const activityData = getActivityDataWithPolylines() as unknown as Activity[];
   return useMemo(() => getProcessedActivities(activityData), [activityData]);
 };
 

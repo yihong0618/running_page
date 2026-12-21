@@ -26,8 +26,8 @@ const config = rawConfig as unknown as AppConfig;
 
 export const DEFAULT_LOCALE: Locale = config.locale ?? 'zh';
 export const DEFAULT_THEME: 'light' | 'dark' | 'system' =
-  config.theme ?? 'system';
-export const THEME_PRESET: string = config.theme_preset ?? 'default';
+  config.theme ?? 'dark';
+export const THEME_PRESET: string = config.theme_preset ?? 'dashboard';
 export const GOALS: Record<string, GoalConfig> = config.goals ?? {};
 export const DEFAULT_GOAL: GoalConfig = GOALS.all ?? {
   yearly: 2000,

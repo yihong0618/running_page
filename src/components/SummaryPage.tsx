@@ -1,16 +1,9 @@
-import { useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { memo, useMemo, useState } from 'react';
 import type { Activity } from '../types';
 import { useLocale } from '../hooks/useLocale';
 import { formatPace } from '../hooks/useActivities';
+import { getActivityIndex } from '../core/activityIndex';
+import { SimpleBarChart } from './SimpleBarChart';
 import {
   groupSummary,
   summaryKey,
@@ -26,7 +19,19 @@ const panel =
 const number = (value: number) =>
   value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
-function SummaryCard({
+const SPORT_LABELS: Record<string, { zh: string; en: string }> = {
+  Run: { zh: '跑步', en: 'Run' },
+  Walk: { zh: '步行', en: 'Walk' },
+  Workout: { zh: '训练', en: 'Workout' },
+  Ride: { zh: '骑行', en: 'Ride' },
+  Hike: { zh: '徒步', en: 'Hike' },
+};
+
+function sportLabel(type: string, zh: boolean): string {
+  return SPORT_LABELS[type]?.[zh ? 'zh' : 'en'] ?? type;
+}
+
+const SummaryCard = memo(function SummaryCard({
   activities,
   period,
   label,
@@ -39,8 +44,16 @@ function SummaryCard({
   zh: boolean;
   onSelectActivity: (a: Activity) => void;
 }) {
-  const stats = summarize(activities);
-  const chart = summaryChart(activities, period, label);
+  const stats = useMemo(() => summarize(activities), [activities]);
+  const chart = useMemo(
+    () => summaryChart(activities, period, label),
+    [activities, period, label]
+  );
+  const chartData = useMemo(
+    () => chart.map((d) => ({ label: d.label, value: d.km })),
+    [chart]
+  );
+
   const metrics = [
     [zh ? '活动次数' : 'Activities', String(stats.count)],
     [
@@ -114,52 +127,9 @@ function SummaryCard({
           </div>
         ))}
       </dl>
-      <div
-        role="img"
-        aria-label={`${label}: ${chart.map((d) => `${d.label}: ${d.km} km`).join(', ')}`}
-      >
+      <div role="group" aria-label={`${label} · ${chartUnit} · km`}>
         <div className="h-40 w-full min-w-0">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={chart}
-              margin={{ top: 8, right: 0, bottom: 0, left: -20 }}
-            >
-              <CartesianGrid
-                vertical={false}
-                stroke="var(--color-border)"
-                strokeDasharray="3 3"
-              />
-              <XAxis
-                dataKey="label"
-                tick={{ fill: 'var(--color-muted)', fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={12}
-              />
-              <YAxis
-                tick={{ fill: 'var(--color-muted)', fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <Tooltip
-                cursor={{ fill: 'var(--color-border)', opacity: 0.3 }}
-                contentStyle={{
-                  background: 'var(--color-card)',
-                  borderColor: 'var(--color-border)',
-                  borderRadius: 8,
-                  color: 'var(--color-text)',
-                }}
-              />
-              <Bar
-                dataKey="km"
-                name="km"
-                fill="var(--color-accent)"
-                radius={[3, 3, 0, 0]}
-                maxBarSize={32}
-                isAnimationActive={false}
-              />
-            </BarChart>
-          </ResponsiveContainer>
+          <SimpleBarChart data={chartData} unit="km" height={160} />
         </div>
         <p className="mt-1 text-right text-xs text-[var(--color-muted)]">
           {chartUnit} · km
@@ -169,6 +139,7 @@ function SummaryCard({
         <div className="mt-4 space-y-2 border-t border-[var(--color-border)] pt-4">
           {activities.map((a) => (
             <button
+              type="button"
               key={a.run_id}
               className="flex w-full items-center justify-between gap-3 rounded-lg p-2 text-left text-sm hover:bg-[var(--color-bg)]"
               onClick={() => onSelectActivity(a)}
@@ -185,7 +156,7 @@ function SummaryCard({
       )}
     </article>
   );
-}
+});
 
 export function SummaryPage({
   activities,
@@ -200,29 +171,23 @@ export function SummaryPage({
   const [sport, setSport] = useState('all');
   const [year, setYear] = useState('all');
   const [limit, setLimit] = useState(12);
-  const sports = useMemo(
-    () => [...new Set(activities.map((a) => a.type))].sort(),
-    [activities]
-  );
-  const years = useMemo(
-    () =>
-      [...new Set(activities.map((a) => a.start_date_local.slice(0, 4)))]
-        .sort()
-        .reverse(),
-    [activities]
-  );
-  const groups = useMemo(
-    () =>
-      groupSummary(
-        activities.filter(
-          (a) =>
-            (sport === 'all' || a.type === sport) &&
-            (year === 'all' || summaryKeyYear(a, period) === year)
-        ),
-        period
-      ),
-    [activities, sport, year, period]
-  );
+
+  const actIdx = getActivityIndex(activities);
+  const sports = actIdx.sortedTypes;
+  const years = actIdx.availableYearStrings;
+
+  const groups = useMemo(() => {
+    const idx = getActivityIndex(activities);
+    const base = sport === 'all' ? activities : (idx.byType.get(sport) ?? []);
+    const filtered =
+      period === 'life' || year === 'all'
+        ? base
+        : period === 'week'
+          ? base.filter((a) => summaryKeyYear(a, period) === year)
+          : base.filter((a) => a.start_date_local.slice(0, 4) === year);
+    return groupSummary(filtered, period);
+  }, [activities, sport, year, period]);
+
   const periods: [SummaryPeriod, string][] = [
     ['year', zh ? '年' : 'Year'],
     ['month', zh ? '月' : 'Month'],
@@ -230,17 +195,11 @@ export function SummaryPage({
     ['day', zh ? '日' : 'Day'],
     ['life', 'Life'],
   ];
+
   return (
     <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold">{t('summary')}</h1>
-          <p className="mt-2 text-sm text-[var(--color-muted)]">
-            {zh
-              ? '按时间回看每一段运动历程。'
-              : 'Your activity history, one period at a time.'}
-          </p>
-        </div>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">{t('summary')}</h1>
         <div className="flex flex-wrap gap-3">
           <label className="text-xs text-[var(--color-muted)]">
             {zh ? '运动类型' : 'Sport'}
@@ -256,28 +215,30 @@ export function SummaryPage({
               <option value="all">{zh ? '全部运动' : 'All sports'}</option>
               {sports.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {sportLabel(s, zh)}
                 </option>
               ))}
             </select>
           </label>
-          <label className="text-xs text-[var(--color-muted)]">
-            {zh ? '年份' : 'Year'}
-            <select
-              aria-label={zh ? '汇总年份' : 'Summary year'}
-              className={`${control} ml-2`}
-              value={year}
-              onChange={(e) => {
-                setYear(e.target.value);
-                setLimit(12);
-              }}
-            >
-              <option value="all">{zh ? '全部年份' : 'All years'}</option>
-              {years.map((y) => (
-                <option key={y}>{y}</option>
-              ))}
-            </select>
-          </label>
+          {period !== 'life' && (
+            <label className="text-xs text-[var(--color-muted)]">
+              {zh ? '年份' : 'Year'}
+              <select
+                aria-label={zh ? '汇总年份' : 'Summary year'}
+                className={`${control} ml-2`}
+                value={year}
+                onChange={(e) => {
+                  setYear(e.target.value);
+                  setLimit(12);
+                }}
+              >
+                <option value="all">{zh ? '全部年份' : 'All years'}</option>
+                {years.map((y) => (
+                  <option key={y}>{y}</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       </div>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -288,6 +249,7 @@ export function SummaryPage({
         >
           {periods.map(([value, label]) => (
             <button
+              type="button"
               key={value}
               aria-pressed={period === value}
               onClick={() => {
@@ -300,9 +262,11 @@ export function SummaryPage({
             </button>
           ))}
         </div>
-        <span className="text-sm text-[var(--color-muted)]">
-          {groups.length} {zh ? '个周期' : 'periods'}
-        </span>
+        {period !== 'life' && (
+          <span className="text-sm text-[var(--color-muted)]">
+            {groups.length} {zh ? '个周期' : 'periods'}
+          </span>
+        )}
       </div>
       {!groups.length ? (
         <p
@@ -331,7 +295,11 @@ export function SummaryPage({
       )}
       {groups.length > limit && (
         <div className="mt-6 text-center">
-          <button className={control} onClick={() => setLimit((n) => n + 12)}>
+          <button
+            type="button"
+            className={control}
+            onClick={() => setLimit((n) => n + 12)}
+          >
             {zh ? '加载更多' : 'Load more'} ({limit}/{groups.length})
           </button>
         </div>
@@ -341,7 +309,6 @@ export function SummaryPage({
 }
 
 function summaryKeyYear(activity: Activity, period: SummaryPeriod) {
-  // Weekly filters use the ISO week-year, including dates across New Year.
   return summaryKey(
     activity.start_date_local,
     period === 'week' ? 'week' : 'year'

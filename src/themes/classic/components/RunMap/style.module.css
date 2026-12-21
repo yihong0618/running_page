@@ -9,39 +9,65 @@
 .buttons {
   font-family: var(--font-mono);
   position: absolute;
-  top: 0px;
-  left: 10px;
-  margin: 0 auto;
-  padding-right: 70px;
-}
-
-@media only screen and (max-width: 768px) {
-  .buttons {
-    padding-right: 48px;
-    flex-wrap: wrap;
-  }
+  top: 8px;
+  left: 8px;
+  right: 88px;
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: color-mix(in srgb, var(--color-background) 88%, transparent);
+  backdrop-filter: blur(6px);
+  border-radius: 6px;
+  z-index: 2;
 }
 
 .button {
   display: inline-block;
   position: relative;
   cursor: pointer;
-  padding: 0.5rem 0.4rem;
-  margin-top: 0.1rem;
-  font-size: 1rem;
+  padding: 0.35rem 0.28rem;
+  font-size: 0.8rem;
+  line-height: 1.2;
+  white-space: nowrap;
   text-align: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
   color: var(--color-run-date);
 }
 
+.button:hover {
+  background: var(--color-run-row-hover-background);
+}
+
 @media only screen and (max-width: 768px) {
+  .buttons {
+    justify-content: flex-start;
+    right: 60px;
+  }
+
   .button {
-    padding: 0.8rem 0.3rem;
-    font-size: 0.9rem;
+    padding: 0.35rem 0.3rem;
+    font-size: 0.75rem;
   }
 }
 
 .selected {
-  color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-background);
+  font-weight: 600;
+}
+
+.selected:hover {
+  background: var(--color-secondary);
+  color: var(--color-background);
 }
 
 .runTitle {
@@ -130,13 +156,13 @@
 }
 
 /* Base styles for map controls */
-:global(.mapboxgl-ctrl-group) {
+:global(.maplibregl-ctrl-group) {
   background-color: rgba(255, 255, 255, 0.9);
   border-radius: 4px;
   box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
 }
 
-:global(.mapboxgl-ctrl-group > button) {
+:global(.maplibregl-ctrl-group > button) {
   width: 29px;
   height: 29px;
   display: block;

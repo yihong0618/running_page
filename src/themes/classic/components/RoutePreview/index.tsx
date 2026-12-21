@@ -1,5 +1,5 @@
-import React from 'react';
-import { pathForRun } from '../../utils/geoUtils';
+import React, { useMemo } from 'react';
+import { isIndoorActivity, pathForRun } from '../../utils/geoUtils';
 import type { Activity } from '../../utils/utils';
 import {
   NO_ROUTE_DATA,
@@ -13,109 +13,126 @@ interface RoutePreviewProps {
   className?: string;
 }
 
-const RoutePreview: React.FC<RoutePreviewProps> = ({
-  activities,
-  className,
-}) => {
-  // Filter activities that have polyline data
-  const activitiesWithRoutes = activities.filter(
-    (activity) => activity.summary_polyline
-  );
+const ROUTE_COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6'];
+const SVG_WIDTH = 250;
+const SVG_HEIGHT = 150;
+const SVG_PADDING = 10;
+const DRAW_WIDTH = SVG_WIDTH - 2 * SVG_PADDING;
+const DRAW_HEIGHT = SVG_HEIGHT - 2 * SVG_PADDING;
 
-  if (activitiesWithRoutes.length === 0) {
+const RoutePreview: React.FC<RoutePreviewProps> = React.memo(
+  function RoutePreview({ activities, className }) {
+    const computed = useMemo(() => {
+      const withRoutes: Activity[] = [];
+      for (let i = 0; i < activities.length; i++) {
+        if (activities[i].summary_polyline) withRoutes.push(activities[i]);
+      }
+      if (withRoutes.length === 0) return { state: 'none' as const };
+
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      let minLng = Infinity;
+      let maxLng = -Infinity;
+      let totalPts = 0;
+
+      const routes = withRoutes.map((activity, index) => {
+        const path = pathForRun(activity);
+        const indoor = isIndoorActivity(activity, path);
+        const color = indoor
+          ? INDOOR_COLOR
+          : ROUTE_COLORS[index % ROUTE_COLORS.length];
+        for (let j = 0; j < path.length; j++) {
+          const lng = path[j][0];
+          const lat = path[j][1];
+          if (lng < minLng) minLng = lng;
+          if (lng > maxLng) maxLng = lng;
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+          totalPts++;
+        }
+        return { path, color, indoor };
+      });
+
+      if (totalPts === 0) return { state: 'invalid' as const };
+
+      const pad = 0.001;
+      const bMinLng = minLng - pad;
+      const bMaxLat = maxLat + pad;
+      const invW = DRAW_WIDTH / (maxLng - minLng + 2 * pad);
+      const invH = DRAW_HEIGHT / (maxLat - minLat + 2 * pad);
+
+      const rendered = routes
+        .filter((r) => r.path.length >= 2)
+        .map((route, idx) => {
+          const p = route.path;
+          const parts = new Array<string>(p.length);
+          let startX = 0;
+          let startY = 0;
+          let endX = 0;
+          let endY = 0;
+          for (let j = 0; j < p.length; j++) {
+            const x = SVG_PADDING + (p[j][0] - bMinLng) * invW;
+            const y = SVG_PADDING + (bMaxLat - p[j][1]) * invH;
+            if (j === 0) {
+              startX = x;
+              startY = y;
+              parts[j] = `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+            } else {
+              if (j === p.length - 1) {
+                endX = x;
+                endY = y;
+              }
+              parts[j] = `L ${x.toFixed(1)} ${y.toFixed(1)}`;
+            }
+          }
+          return {
+            key: `${idx}-${route.color}-${p.length}`,
+            d: parts.join(' '),
+            color: route.color,
+            indoor: route.indoor,
+            startX,
+            startY,
+            endX,
+            endY,
+          };
+        });
+
+      return { state: 'ok' as const, rendered };
+    }, [activities]);
+
+    if (computed.state === 'none') {
+      return (
+        <div className={`${styles.routePreview} ${className || ''}`}>
+          <div className={styles.noRoute}>{NO_ROUTE_DATA}</div>
+        </div>
+      );
+    }
+
+    if (computed.state === 'invalid') {
+      return (
+        <div className={`${styles.routePreview} ${className || ''}`}>
+          <div className={styles.noRoute}>{INVALID_ROUTE_DATA}</div>
+        </div>
+      );
+    }
+
     return (
       <div className={`${styles.routePreview} ${className || ''}`}>
-        <div className={styles.noRoute}>{NO_ROUTE_DATA}</div>
-      </div>
-    );
-  }
-
-  // Get all route coordinates
-  const allCoordinates: Array<{
-    path: [number, number][];
-    color: string;
-    indoor: boolean;
-  }> = activitiesWithRoutes.map((activity, index) => {
-    const path = pathForRun(activity);
-    const indoor =
-      activity.subtype === 'indoor' || activity.subtype === 'treadmill';
-    // Use different colors for multiple routes
-    const colors = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6'];
-    const color = indoor ? INDOOR_COLOR : colors[index % colors.length];
-    return { path, color, indoor };
-  });
-
-  // Calculate bounding box for all routes
-  const allPoints = allCoordinates.flatMap((route) => route.path);
-  if (allPoints.length === 0) {
-    return (
-      <div className={`${styles.routePreview} ${className || ''}`}>
-        <div className={styles.noRoute}>{INVALID_ROUTE_DATA}</div>
-      </div>
-    );
-  }
-
-  const lats = allPoints.map((point) => point[1]);
-  const lngs = allPoints.map((point) => point[0]);
-
-  const minLat = Math.min(...lats);
-  const maxLat = Math.max(...lats);
-  const minLng = Math.min(...lngs);
-  const maxLng = Math.max(...lngs);
-
-  // Add padding to bounds
-  const padding = 0.001;
-  const bounds = {
-    minLat: minLat - padding,
-    maxLat: maxLat + padding,
-    minLng: minLng - padding,
-    maxLng: maxLng + padding,
-  };
-
-  const boundsWidth = bounds.maxLng - bounds.minLng;
-  const boundsHeight = bounds.maxLat - bounds.minLat;
-
-  // SVG dimensions
-  const svgWidth = 250;
-  const svgHeight = 150;
-  const svgPadding = 10;
-  const drawWidth = svgWidth - 2 * svgPadding;
-  const drawHeight = svgHeight - 2 * svgPadding;
-
-  // Convert coordinate to SVG coordinate
-  const coordToSvg = (lng: number, lat: number): [number, number] => {
-    const x = svgPadding + ((lng - bounds.minLng) / boundsWidth) * drawWidth;
-    const y = svgPadding + ((bounds.maxLat - lat) / boundsHeight) * drawHeight;
-    return [x, y];
-  };
-
-  return (
-    <div className={`${styles.routePreview} ${className || ''}`}>
-      <svg width={svgWidth} height={svgHeight} className={styles.routeSvg}>
-        {/* Background */}
-        <rect
-          width={svgWidth}
-          height={svgHeight}
-          fill="var(--color-activity-card)"
-        />
-
-        {/* Routes */}
-        {allCoordinates.map((route) => {
-          if (route.path.length < 2) return null;
-          const routeKey = `${route.color}-${route.indoor}-${route.path.length}-${route.path[0].join(',')}-${route.path[route.path.length - 1].join(',')}`;
-
-          const pathString = route.path
-            .map((coord, index) => {
-              const [x, y] = coordToSvg(coord[0], coord[1]);
-              return `${index === 0 ? 'M' : 'L'} ${x} ${y}`;
-            })
-            .join(' ');
-
-          return (
-            <g key={routeKey}>
-              {/* Route line */}
+        <svg
+          viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+          className={styles.routeSvg}
+          role="img"
+          aria-label="Route preview"
+        >
+          <rect
+            width={SVG_WIDTH}
+            height={SVG_HEIGHT}
+            fill="var(--color-activity-card)"
+          />
+          {computed.rendered.map((route) => (
+            <g key={route.key}>
               <path
-                d={pathString}
+                d={route.d}
                 fill="none"
                 stroke={route.color}
                 strokeWidth="2"
@@ -124,46 +141,28 @@ const RoutePreview: React.FC<RoutePreviewProps> = ({
                 opacity={route.indoor ? 0.6 : 0.8}
                 strokeDasharray={route.indoor ? '4,3' : undefined}
               />
-
-              {/* Start point */}
-              {route.path.length > 0 && (
-                <circle
-                  cx={coordToSvg(route.path[0][0], route.path[0][1])[0]}
-                  cy={coordToSvg(route.path[0][0], route.path[0][1])[1]}
-                  r="3"
-                  fill="#2ecc71"
-                  stroke="white"
-                  strokeWidth="1"
-                />
-              )}
-
-              {/* End point */}
-              {route.path.length > 1 && (
-                <circle
-                  cx={
-                    coordToSvg(
-                      route.path[route.path.length - 1][0],
-                      route.path[route.path.length - 1][1]
-                    )[0]
-                  }
-                  cy={
-                    coordToSvg(
-                      route.path[route.path.length - 1][0],
-                      route.path[route.path.length - 1][1]
-                    )[1]
-                  }
-                  r="3"
-                  fill="#e74c3c"
-                  stroke="white"
-                  strokeWidth="1"
-                />
-              )}
+              <circle
+                cx={route.startX}
+                cy={route.startY}
+                r="3"
+                fill="#2ecc71"
+                stroke="white"
+                strokeWidth="1"
+              />
+              <circle
+                cx={route.endX}
+                cy={route.endY}
+                r="3"
+                fill="#e74c3c"
+                stroke="white"
+                strokeWidth="1"
+              />
             </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-};
+          ))}
+        </svg>
+      </div>
+    );
+  }
+);
 
 export default RoutePreview;

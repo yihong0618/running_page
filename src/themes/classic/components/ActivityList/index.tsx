@@ -17,7 +17,19 @@ import { loadSvgComponent } from '../../utils/svgUtils';
 import { SHOW_ELEVATION_GAIN, HOME_PAGE_TITLE } from '../../utils/const';
 import { DIST_UNIT, M_TO_DIST } from '../../utils/utils';
 import type { Activity } from '../../utils/utils';
+import {
+  civilToEpochDay,
+  daysInMonth,
+  getIsoWeekKey,
+  parseDay,
+  parseMonth,
+  parseMovingTime,
+  parseYear,
+  weekdayFromEpochDay,
+} from '@core/activityIndex';
 import useActivities from '../../hooks/useActivities';
+import { ThemePresetSwitcher } from '@/components/ThemePresetSwitcher';
+import ActivityChart from './ActivityChart';
 // Layout constants (avoid magic numbers)
 const ITEM_WIDTH = 280;
 const ITEM_GAP = 20;
@@ -66,23 +78,30 @@ const getInitialListHeight = () =>
 
 const loadRoutePreview = () => import('../RoutePreview');
 const RoutePreview = lazy(loadRoutePreview);
-const loadActivityChart = () => import('./ActivityChart');
-const ActivityChart = lazy(loadActivityChart);
 
-void loadActivityChart();
-
-const MonthOfLifeSvg = (sportType: string) => {
-  const path = sportType === 'all' ? './mol.svg' : `./mol_${sportType}.svg`;
-  return lazy(() => loadSvgComponent(totalStat, path));
+const LIFE_SVG_BY_SPORT: Record<string, string> = {
+  all: './mol.svg',
+  running: './mol_running.svg',
+  walking: './mol_walking.svg',
+  hiking: './mol_hiking.svg',
+  cycling: './mol_cycling.svg',
+  swimming: './mol_swimming.svg',
+  skiing: './mol_skiing.svg',
 };
 
-const RunningSvg = MonthOfLifeSvg('running');
-const WalkingSvg = MonthOfLifeSvg('walking');
-const HikingSvg = MonthOfLifeSvg('hiking');
-const CyclingSvg = MonthOfLifeSvg('cycling');
-const SwimmingSvg = MonthOfLifeSvg('swimming');
-const SkiingSvg = MonthOfLifeSvg('skiing');
-const AllSvg = MonthOfLifeSvg('all');
+const lifeSvgs = Object.fromEntries(
+  Object.entries(LIFE_SVG_BY_SPORT)
+    .filter(([, path]) => path in totalStat)
+    .map(([key, path]) => [key, lazy(() => loadSvgComponent(totalStat, path))])
+);
+
+const SPORT_TYPE_LABELS: Record<string, string> = {
+  all: 'All',
+  running: 'Running',
+  walking: 'Walking',
+  cycling: 'Cycling',
+  Workout: 'Workout',
+};
 
 const yearSummarySvgs = Object.fromEntries(
   Object.keys(yearSummaryStats).map((path) => [
@@ -177,7 +196,16 @@ const getSportTypeOptions = (activityData: Activity[]) => {
     sportTypeSet.delete('Ride');
     sportTypeSet.add('cycling');
   }
-  cache.sportTypeOptions = ['all', ...sportTypeSet];
+  const priority = ['all', 'running', 'walking', 'cycling'];
+  const ordered = [...sportTypeSet].sort((a, b) => {
+    const ia = priority.indexOf(a);
+    const ib = priority.indexOf(b);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    }
+    return a.localeCompare(b);
+  });
+  cache.sportTypeOptions = ['all', ...ordered.filter((t) => t !== 'all')];
   return cache.sportTypeOptions;
 };
 
@@ -185,26 +213,21 @@ const getAvailableActivityYears = (activityData: Activity[]) => {
   const cache = getActivityListCache(activityData);
   if (cache.availableYears) return cache.availableYears;
 
-  cache.availableYears = Array.from(
-    new Set(
-      activityData.map((activity) =>
-        new Date(activity.start_date_local).getFullYear().toString()
-      )
-    )
-  ).sort((a, b) => Number(b) - Number(a));
+  const yearSet = new Set<string>();
+  for (let i = 0; i < activityData.length; i++) {
+    yearSet.add(activityData[i].start_date_local.slice(0, 4));
+  }
+  cache.availableYears = [...yearSet].sort((a, b) => Number(b) - Number(a));
   return cache.availableYears;
 };
 
-const convertTimeToSeconds = (time: string): number => {
-  const [hours, minutes, seconds] = time.split(':').map(Number);
-  return hours * 3600 + minutes * 60 + seconds;
-};
+const convertTimeToSeconds = (time: string): number => parseMovingTime(time);
 
 const formatTime = (seconds: number): string => {
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = Math.floor(seconds % 60);
-  return `${h}h ${m}m ${s}s`;
+  return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
 };
 
 const formatPace = (speed: number): string => {
@@ -218,9 +241,10 @@ const formatPace = (speed: number): string => {
 
 const generateLabels = (interval: string, period: string): number[] => {
   if (interval === 'month') {
-    const [year, month] = period.split('-').map(Number);
+    const year = Number(period.slice(0, 4));
+    const month = Number(period.slice(5, 7));
     return Array.from(
-      { length: new Date(year, month, 0).getDate() },
+      { length: daysInMonth(year, month - 1) },
       (_, i) => i + 1
     );
   }
@@ -276,75 +300,74 @@ const groupActivitiesByInterval = (
   const cachedGroups = cache.activityGroups.get(cacheKey);
   if (cachedGroups) return cachedGroups;
 
-  const activityGroups = activityData
-    .filter((activity) => matchesSportType(activity, sportTypeArg))
-    .reduce((acc: ActivityGroups, activity) => {
-      const date = new Date(activity.start_date_local);
-      let key: string;
-      let index: number;
-      switch (intervalArg) {
-        case 'year':
-          key = date.getFullYear().toString();
-          index = date.getMonth();
-          break;
-        case 'month':
-          key = `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}`;
-          index = date.getDate() - 1;
-          break;
-        case 'week': {
-          const currentDate = new Date(date.valueOf());
-          currentDate.setDate(
-            currentDate.getDate() + 4 - (currentDate.getDay() || 7)
-          );
-          const yearStart = new Date(currentDate.getFullYear(), 0, 1);
-          const weekNum = Math.ceil(
-            ((currentDate.getTime() - yearStart.getTime()) / 86400000 + 1) / 7
-          );
-          key = `${currentDate.getFullYear()}-W${weekNum.toString().padStart(2, '0')}`;
-          index = (date.getDay() + 6) % 7;
-          break;
-        }
-        case 'day':
-          key = date.toLocaleDateString('zh').replaceAll('/', '-');
-          index = 0;
-          break;
-        default:
-          key = date.getFullYear().toString();
-          index = 0;
+  const acc: ActivityGroups = {};
+  for (let i = 0; i < activityData.length; i++) {
+    const activity = activityData[i];
+    if (!matchesSportType(activity, sportTypeArg)) continue;
+
+    const s = activity.start_date_local;
+    let key: string;
+    let index: number;
+    switch (intervalArg) {
+      case 'year':
+        key = s.slice(0, 4);
+        index = parseMonth(s);
+        break;
+      case 'month':
+        key = s.slice(0, 7);
+        index = parseDay(s) - 1;
+        break;
+      case 'week': {
+        const y = parseYear(s);
+        const m0 = parseMonth(s);
+        const d = parseDay(s);
+        key = getIsoWeekKey(y, m0, d);
+        index = (weekdayFromEpochDay(civilToEpochDay(y, m0, d)) + 6) % 7;
+        break;
       }
+      case 'day':
+        key = s.slice(0, 10);
+        index = 0;
+        break;
+      default:
+        key = s.slice(0, 4);
+        index = 0;
+    }
 
-      if (!acc[key]) acc[key] = createEmptyActivitySummary();
+    let bucket = acc[key];
+    if (!bucket) {
+      bucket = createEmptyActivitySummary();
+      acc[key] = bucket;
+    }
 
-      const distance = activity.distance / M_TO_DIST;
-      const timeInSeconds = convertTimeToSeconds(activity.moving_time);
-      const speed = timeInSeconds > 0 ? distance / (timeInSeconds / 3600) : 0;
+    const distance = activity.distance / M_TO_DIST;
+    const timeInSeconds = convertTimeToSeconds(activity.moving_time);
+    const speed = timeInSeconds > 0 ? distance / (timeInSeconds / 3600) : 0;
 
-      acc[key].totalDistance += distance;
-      acc[key].totalTime += timeInSeconds;
+    bucket.totalDistance += distance;
+    bucket.totalTime += timeInSeconds;
 
-      if (SHOW_ELEVATION_GAIN && activity.elevation_gain) {
-        acc[key].totalElevationGain += activity.elevation_gain;
-      }
+    if (SHOW_ELEVATION_GAIN && activity.elevation_gain) {
+      bucket.totalElevationGain += activity.elevation_gain;
+    }
 
-      if (activity.average_heartrate) {
-        acc[key].totalHeartRate += activity.average_heartrate;
-        acc[key].heartRateCount += 1;
-      }
+    if (activity.average_heartrate) {
+      bucket.totalHeartRate += activity.average_heartrate;
+      bucket.heartRateCount += 1;
+    }
 
-      acc[key].count += 1;
-      if (intervalArg === 'day') acc[key].activities.push(activity);
-      acc[key].dailyDistances[index] =
-        (acc[key].dailyDistances[index] || 0) + distance;
-      if (distance > acc[key].maxDistance) acc[key].maxDistance = distance;
-      if (speed > acc[key].maxSpeed) acc[key].maxSpeed = speed;
-      if (intervalArg === 'day')
-        acc[key].location = activity.location_country || '';
+    bucket.count += 1;
+    if (intervalArg === 'day') bucket.activities.push(activity);
+    bucket.dailyDistances[index] =
+      (bucket.dailyDistances[index] || 0) + distance;
+    if (distance > bucket.maxDistance) bucket.maxDistance = distance;
+    if (speed > bucket.maxSpeed) bucket.maxSpeed = speed;
+    if (intervalArg === 'day')
+      bucket.location = activity.location_country || '';
+  }
 
-      return acc;
-    }, {} as ActivityGroups);
-
-  cache.activityGroups.set(cacheKey, activityGroups);
-  return activityGroups;
+  cache.activityGroups.set(cacheKey, acc);
+  return acc;
 };
 
 const sortPeriodSummaries = (
@@ -354,7 +377,7 @@ const sortPeriodSummaries = (
   Object.entries(activitiesByInterval)
     .sort(([a], [b]) => {
       if (interval === 'day') {
-        return new Date(b).getTime() - new Date(a).getTime();
+        return b.localeCompare(a);
       }
       if (interval === 'week') {
         const [yearA, weekA] = a.split('-W').map(Number);
@@ -606,11 +629,24 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
 }) => {
   const [isFlipped, setIsFlipped] = useState(false);
   const showChart = ['month', 'week', 'year'].includes(interval);
+  const flippable = interval === 'day' && activities.length > 0;
+
   const handleCardClick = useCallback(() => {
-    if (interval === 'day' && activities.length > 0) {
+    if (flippable) {
       setIsFlipped((current) => !current);
     }
-  }, [activities.length, interval]);
+  }, [flippable]);
+
+  const handleCardKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!flippable) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        handleCardClick();
+      }
+    },
+    [flippable, handleCardClick]
+  );
 
   const data: ChartData[] = useMemo(() => {
     if (!showChart) return [];
@@ -638,11 +674,15 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
 
   return (
     <div
-      className={`${styles.activityCard} ${interval === 'day' ? styles.activityCardFlippable : ''}`}
+      className={`${styles.activityCard} ${flippable ? styles.activityCardFlippable : ''}`}
       onClick={handleCardClick}
+      role={flippable ? 'button' : undefined}
+      tabIndex={flippable ? 0 : undefined}
+      aria-pressed={flippable ? isFlipped : undefined}
+      title={flippable ? (isFlipped ? '点击返回' : '点击查看轨迹') : undefined}
+      onKeyDown={handleCardKeyDown}
       style={{
-        cursor:
-          interval === 'day' && activities.length > 0 ? 'pointer' : 'default',
+        cursor: flippable ? 'pointer' : 'default',
       }}
     >
       <div className={`${styles.cardInner} ${isFlipped ? styles.flipped : ''}`}>
@@ -711,8 +751,11 @@ const ActivityCardInner: React.FC<ActivityCardProps> = ({
         </div>
 
         {/* Back side - Route preview */}
-        {interval === 'day' && activities.length > 0 && (
+        {flippable && (
           <div className={styles.cardBack}>
+            <div className={styles.cardBackHeader}>
+              <span>{period}</span>
+            </div>
             <div className={styles.routeContainer}>
               <Suspense fallback={null}>
                 <RoutePreview activities={activities} />
@@ -780,16 +823,17 @@ const ActivityList: React.FC = () => {
     if (interval !== 'life') return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Only handle arrow keys
+      if (e.target instanceof HTMLElement) {
+        const tag = e.target.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      }
+      if (e.key === 'Escape') {
+        setSelectedYear(null);
+        return;
+      }
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
 
-      // Prevent default scrolling behavior
       e.preventDefault();
-
-      // Remove focus from current element to avoid visual confusion
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
 
       const currentIndex = selectedYear
         ? availableYears.indexOf(selectedYear)
@@ -827,8 +871,13 @@ const ActivityList: React.FC = () => {
     navigate('/');
   };
 
+  const lifeSportOptions = useMemo(
+    () => sportTypeOptions.filter((type) => type === 'all' || type in lifeSvgs),
+    [sportTypeOptions]
+  );
+
   function toggleInterval(newInterval: IntervalType): void {
-    if (newInterval === 'life' && sportType !== 'all') {
+    if (newInterval === 'life' && !lifeSportOptions.includes(sportType)) {
       setSportType('all');
     }
     if (newInterval === 'day') {
@@ -902,37 +951,83 @@ const ActivityList: React.FC = () => {
   const SelectedYearSvg = selectedYear
     ? yearSummarySvgs[`./year_summary_${selectedYear}.svg`]
     : null;
+  const DefaultLifeSvg = lifeSvgs[sportType] ?? lifeSvgs.all;
 
   return (
     <div className={styles.activityList}>
       <div className={styles.filterContainer} ref={setFilterContainerRef}>
-        <button className={styles.smallHomeButton} onClick={handleHomeClick}>
+        <button
+          type="button"
+          className={styles.smallHomeButton}
+          onClick={handleHomeClick}
+        >
           {HOME_PAGE_TITLE}
         </button>
-        <select
-          onChange={(e) => setSportType(e.target.value)}
-          value={sportType}
-        >
-          {sportTypeOptions.map((type) => (
-            <option
-              key={type}
-              value={type}
-              disabled={interval === 'life' && type !== 'all'}
-            >
-              {type}
-            </option>
-          ))}
-        </select>
-        <select
-          onChange={(e) => toggleInterval(e.target.value as IntervalType)}
-          value={interval}
-        >
-          <option value="year">{ACTIVITY_TOTAL.YEARLY_TITLE}</option>
-          <option value="month">{ACTIVITY_TOTAL.MONTHLY_TITLE}</option>
-          <option value="week">{ACTIVITY_TOTAL.WEEKLY_TITLE}</option>
-          <option value="day">{ACTIVITY_TOTAL.DAILY_TITLE}</option>
-          <option value="life">Life</option>
-        </select>
+        <div className={styles.selectWrap}>
+          <select
+            className={styles.filterSelect}
+            aria-label="Sport type"
+            onChange={(e) => {
+              setSportType(e.target.value);
+              if (interval === 'life') setSelectedYear(null);
+            }}
+            value={sportType}
+          >
+            {sportTypeOptions.map((type) => (
+              <option
+                key={type}
+                value={type}
+                disabled={
+                  interval === 'life' && !lifeSportOptions.includes(type)
+                }
+              >
+                {SPORT_TYPE_LABELS[type] ?? type}
+              </option>
+            ))}
+          </select>
+          <svg
+            className={styles.chevron}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </div>
+        <div className={styles.selectWrap}>
+          <select
+            className={styles.filterSelect}
+            aria-label="Interval"
+            onChange={(e) => toggleInterval(e.target.value as IntervalType)}
+            value={interval}
+          >
+            <option value="year">{ACTIVITY_TOTAL.YEARLY_TITLE}</option>
+            <option value="month">{ACTIVITY_TOTAL.MONTHLY_TITLE}</option>
+            <option value="week">{ACTIVITY_TOTAL.WEEKLY_TITLE}</option>
+            <option value="day">{ACTIVITY_TOTAL.DAILY_TITLE}</option>
+            <option value="life">Life</option>
+          </select>
+          <svg
+            className={styles.chevron}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </div>
+        <ThemePresetSwitcher
+          variant="icon-box"
+          className={`${styles.filterControl} ${styles.iconControl}`}
+        />
       </div>
 
       {interval === 'life' && (
@@ -942,6 +1037,9 @@ const ActivityList: React.FC = () => {
             {availableYears.map((year) => (
               <button
                 key={year}
+                type="button"
+                aria-pressed={selectedYear === year}
+                title="点击查看年度海报，再次点击返回"
                 className={`${styles.yearButton} ${selectedYear === year ? styles.yearButtonActive : ''}`}
                 onClick={() =>
                   setSelectedYear(selectedYear === year ? null : year)
@@ -951,24 +1049,18 @@ const ActivityList: React.FC = () => {
               </button>
             ))}
           </div>
-          <Suspense fallback={<div>Loading SVG...</div>}>
+          <p className={styles.lifeHint}>
+            点击年份查看年度海报，再次点击或按 Esc 返回全周期（可用 ← →
+            切换年份）
+          </p>
+          <Suspense
+            fallback={<div className={styles.lifeHint}>Loading SVG...</div>}
+          >
             {SelectedYearSvg ? (
-              // Show Year Summary SVG when a year is selected
               <SelectedYearSvg className={styles.yearSummarySvg} />
-            ) : (
-              // Show Life SVG when no year is selected
-              <>
-                {(sportType === 'running' || sportType === 'Run') && (
-                  <RunningSvg />
-                )}
-                {sportType === 'walking' && <WalkingSvg />}
-                {sportType === 'hiking' && <HikingSvg />}
-                {sportType === 'cycling' && <CyclingSvg />}
-                {sportType === 'swimming' && <SwimmingSvg />}
-                {sportType === 'skiing' && <SkiingSvg />}
-                {sportType === 'all' && <AllSvg />}
-              </>
-            )}
+            ) : DefaultLifeSvg ? (
+              <DefaultLifeSvg className={styles.yearSummarySvg} />
+            ) : null}
           </Suspense>
         </div>
       )}

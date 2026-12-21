@@ -1,4 +1,5 @@
 import {
+  type MouseEvent as ReactMouseEvent,
   useEffect,
   useState,
   useMemo,
@@ -8,10 +9,12 @@ import {
 } from 'react';
 import { Analytics } from '@vercel/analytics/react';
 import { Helmet } from 'react-helmet-async';
+import { Link } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { hasRoute, routeForActivity } from '../../../core/routeFallback';
 import LocationStat from '../components/LocationStat';
 import RunMap from '../components/RunMap';
+import type { Tour } from '../components/RunMap/tourLayout';
 import RunTable from '../components/RunTable';
 import SVGStat from '../components/SVGStat';
 import YearsStat from '../components/YearsStat';
@@ -33,11 +36,17 @@ import {
 import {
   geoJsonForRuns,
   getBoundsForGeoData,
+  groupRunsByCityAnchor,
+  overviewClustersForGeoData,
+  type CityClusterGroup,
   type IViewState,
 } from '../utils/geoUtils';
 import { useTheme } from '../hooks/useTheme';
 
 const HASH_RUN_CHANGE_EVENT = 'running-page-hash-run-change';
+const ANIMATION_STEPS = 30;
+const sliceSizeFor = (total: number) =>
+  Math.max(1, Math.ceil(total / ANIMATION_STEPS));
 
 const getRunIdFromHash = () => {
   if (typeof window === 'undefined') return null;
@@ -83,7 +92,7 @@ const useRunHashId = () =>
   useSyncExternalStore(subscribeToRunHash, getRunIdFromHash, () => null);
 
 const Index = () => {
-  const { siteTitle, siteUrl } = getSiteMetadata();
+  const { siteTitle } = getSiteMetadata();
   const { activities, thisYear } = useActivities();
   const { theme } = useTheme();
   const [year, setYear] = useState(thisYear);
@@ -106,6 +115,8 @@ const Index = () => {
 
   // Animation trigger for single runs - increment this to force animation replay
   const [animationTrigger, setAnimationTrigger] = useState(0);
+  const [tourReplay, setTourReplay] = useState(0);
+  const [tour, setTour] = useState<Tour | null>(null);
 
   const selectedRunIdRef = useRef<number | null>(null);
   const selectedRunDateRef = useRef<string | null>(null);
@@ -121,14 +132,17 @@ const Index = () => {
   }, [activities, currentFilter.item, currentFilter.func]);
 
   const geoData = useMemo(() => {
-    void theme;
-    return geoJsonForRuns(runs);
+    return geoJsonForRuns(runs, theme === 'dark');
   }, [runs, theme]);
+  const overviewClusters = useMemo(
+    () => overviewClustersForGeoData(geoData),
+    [geoData]
+  );
 
-  // for auto zoom
+  // Bounds depend only on geometry (runs), not route colors / theme
   const bounds = useMemo(() => {
-    return getBoundsForGeoData(geoData);
-  }, [geoData]);
+    return getBoundsForGeoData(geoJsonForRuns(runs));
+  }, [runs]);
 
   const [viewState, setViewState] = useState<IViewState>(() => ({
     ...bounds,
@@ -136,47 +150,110 @@ const Index = () => {
 
   // Add state for animated geoData to handle the animation effect
   const [animatedGeoData, setAnimatedGeoData] = useState(geoData);
+  const geoDataRef = useRef(geoData);
+  const darkRef = useRef(theme === 'dark');
+  const displayedRunsRef = useRef<Activity[]>(runs);
+  // Precompute the feature list for the current animation so each tick slices cleanly
+  const animationFeaturesRef = useRef<typeof geoData.features>([]);
+  useEffect(() => {
+    geoDataRef.current = geoData;
+    darkRef.current = theme === 'dark';
+  }, [geoData, theme]);
 
   // Use useInterval for animation instead of intervalIdRef
   useInterval(
     () => {
-      if (!isAnimating || currentAnimationIndex >= animationRuns.length) {
+      if (!isAnimating || animationRuns.length === 0) return;
+
+      const runsNum = animationRuns.length;
+      if (currentAnimationIndex >= runsNum) {
         setIsAnimating(false);
-        setAnimatedGeoData(geoData);
         return;
       }
 
-      const runsNum = animationRuns.length;
-      const sliceNum = runsNum >= 8 ? Math.ceil(runsNum / 8) : 1;
+      const sliceNum = sliceSizeFor(runsNum);
       const nextIndex = Math.min(currentAnimationIndex + sliceNum, runsNum);
-      const tempRuns = animationRuns.slice(0, nextIndex);
-      setAnimatedGeoData(geoJsonForRuns(tempRuns));
+      setAnimatedGeoData({
+        type: 'FeatureCollection',
+        features: animationFeaturesRef.current.slice(0, nextIndex),
+      });
       setCurrentAnimationIndex(nextIndex);
 
       if (nextIndex >= runsNum) {
         setIsAnimating(false);
-        setAnimatedGeoData(geoData);
       }
     },
-    isAnimating ? 300 : null
+    isAnimating ? 80 : null
   );
 
   // Helper function to start animation
-  const startAnimation = useCallback(
-    (runsToAnimate: Activity[]) => {
-      if (runsToAnimate.length === 0) {
-        setAnimatedGeoData(geoData);
-        return;
-      }
+  const startAnimation = useCallback((runsToAnimate: Activity[]) => {
+    displayedRunsRef.current = runsToAnimate;
+    if (runsToAnimate.length === 0) {
+      setIsAnimating(false);
+      setAnimationRuns([]);
+      animationFeaturesRef.current = [];
+      setCurrentAnimationIndex(0);
+      setAnimatedGeoData(geoDataRef.current);
+      return;
+    }
 
-      const sliceNum =
-        runsToAnimate.length >= 8 ? Math.ceil(runsToAnimate.length / 8) : 1;
-      setAnimationRuns(runsToAnimate);
-      setCurrentAnimationIndex(sliceNum);
-      setIsAnimating(true);
+    const fullGeo = geoJsonForRuns(runsToAnimate, darkRef.current);
+    animationFeaturesRef.current = fullGeo.features;
+    const totalFeatures = fullGeo.features.length;
+    const sliceNum = Math.min(
+      sliceSizeFor(runsToAnimate.length),
+      runsToAnimate.length
+    );
+    setAnimationRuns(runsToAnimate);
+    setCurrentAnimationIndex(sliceNum);
+    setAnimatedGeoData({
+      type: 'FeatureCollection',
+      features: fullGeo.features.slice(0, Math.min(sliceNum, totalFeatures)),
+    });
+    setIsAnimating(true);
+  }, []);
+
+  const isTotal = currentFilter.item === 'Total';
+  const showTour = useCallback(
+    (stops: CityClusterGroup[], play: boolean) => {
+      const tracks = stops.flatMap((stop) => stop.trackRuns);
+      displayedRunsRef.current = tracks;
+      setIsAnimating(false);
+      setTour({ stops, selectedIndex: null, play, isTotal });
+      setAnimatedGeoData(geoJsonForRuns(tracks, darkRef.current));
     },
-    [geoData]
+    [isTotal]
   );
+
+  const handleSelectTourStop = useCallback(
+    (stopIndex: number) => {
+      const stop = tour?.stops[stopIndex];
+      if (!tour || !stop) return;
+      setTour({ ...tour, selectedIndex: stopIndex, play: false });
+      displayedRunsRef.current = stop.trackRuns;
+      setAnimatedGeoData(geoJsonForRuns(stop.trackRuns, darkRef.current));
+      const km =
+        stop.runs.reduce((sum, r) => sum + (r.distance || 0), 0) / 1000;
+      const kmStr =
+        km >= 100 ? Math.round(km).toLocaleString('en-US') : km.toFixed(1);
+      setTitle(
+        IS_CHINESE
+          ? `${stop.city} · ${stop.runs.length} 次活动 (${kmStr} km)`
+          : `${stop.city} · ${stop.runs.length} activities (${kmStr} km)`
+      );
+      if (stop.trackRuns.length === 1) {
+        setAnimationTrigger((prev) => prev + 1);
+      }
+    },
+    [tour]
+  );
+
+  const handleBackToTourOverview = useCallback(() => {
+    if (!tour) return;
+    showTour(tour.stops, false);
+    setTitle(`${year} Year Running Heatmap`);
+  }, [tour, showTour, year]);
 
   const changeByItem = useCallback(
     (
@@ -192,6 +269,9 @@ const Index = () => {
       setRunIndex(-1);
       setFallbackActivity(null);
       setTitle(`${item} ${name} Running Heatmap`);
+      selectedRunIdRef.current = null;
+      selectedRunDateRef.current = null;
+      setTour(null);
       // Reset single run state when changing filters
       clearRunHash();
     },
@@ -202,18 +282,11 @@ const Index = () => {
     (y: string) => {
       // default year
       setYear(y);
-
-      if ((viewState.zoom ?? 0) > 3 && bounds) {
-        setViewState({
-          ...bounds,
-        });
-      }
-
       changeByItem(y, 'Year', filterYearRuns);
-      // Stop current animation
       setIsAnimating(false);
+      setTourReplay((prev) => prev + 1);
     },
-    [viewState.zoom, bounds, changeByItem]
+    [changeByItem]
   );
 
   const changeCity = useCallback(
@@ -231,7 +304,7 @@ const Index = () => {
   );
 
   const locateActivity = useCallback(
-    (runIds: RunIds) => {
+    (runIds: RunIds, updateHash = true) => {
       const ids = new Set(runIds);
 
       const selectedRuns = !runIds.length
@@ -257,13 +330,13 @@ const Index = () => {
         setRunIndex(-1);
       }
 
-      // Update URL hash when a single run is located
-      if (runIds.length === 1) {
-        const runId = runIds[0];
-        setRunHash(runId);
-      } else {
-        // If multiple runs or no runs, clear the hash and single run state
-        clearRunHash();
+      if (updateHash) {
+        // Update URL hash when a single run is located
+        if (runIds.length === 1) {
+          setRunHash(runIds[0]);
+        } else {
+          clearRunHash();
+        }
       }
 
       // Create geoData for selected runs and calculate new bounds
@@ -274,17 +347,19 @@ const Index = () => {
       setFallbackActivity(
         selectedRuns.length === 1 && !hasRoute(lastRun) ? displayRun : null
       );
-      const selectedGeoData = geoJsonForRuns(
+      const displayList =
         selectedRuns.length === 1
           ? displayRun
             ? [displayRun]
             : []
-          : selectedRuns
-      );
+          : selectedRuns;
+      displayedRunsRef.current = displayList;
+      const selectedGeoData = geoJsonForRuns(displayList, darkRef.current);
       const selectedBounds = getBoundsForGeoData(selectedGeoData);
 
       // Stop any existing animation
       setIsAnimating(false);
+      setTour(null);
 
       // Update the animated geoData immediately to trigger RunMap animation
       setAnimatedGeoData(selectedGeoData);
@@ -298,7 +373,17 @@ const Index = () => {
       setViewState({
         ...selectedBounds,
       });
-      setTitle(titleForShow(lastRun));
+      if (runIds.length === 1) {
+        setTitle(titleForShow(lastRun));
+      } else if (runIds.length > 1) {
+        setTitle(
+          IS_CHINESE
+            ? `已选 ${runIds.length} 次活动`
+            : `${runIds.length} selected runs`
+        );
+      } else {
+        setTitle('');
+      }
       scrollToMap();
     },
     [runs, activities]
@@ -341,96 +426,122 @@ const Index = () => {
     }
   }, [runs, singleRunId, locateActivity]);
 
-  // Update bounds when geoData changes
+  // A multi-city tour frames its own overview. Applying the runs' bounds
+  // first would jump the camera just before the flight starts.
   useEffect(() => {
-    if (singleRunId === null) {
-      const frameId = requestAnimationFrame(() => {
-        setViewState((prev) => ({
-          ...prev,
-          ...bounds,
-        }));
-      });
-      return () => cancelAnimationFrame(frameId);
-    }
-  }, [bounds, singleRunId]);
-
-  // Animate geoData when runs change
-  useEffect(() => {
-    if (singleRunId === null) {
-      const frameId = requestAnimationFrame(() => startAnimation(runs));
-      return () => cancelAnimationFrame(frameId);
-    }
-  }, [runs, startAnimation, singleRunId]);
-
-  useEffect(() => {
-    if (year !== 'Total') {
-      return;
-    }
-
-    let svgStat = document.getElementById('svgStat');
-    if (!svgStat) {
-      return;
-    }
-
-    const handleClick = (e: Event) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName.toLowerCase() === 'path') {
-        // Use querySelector to get the <desc> element and the <title> element.
-        const descEl = target.querySelector('desc');
-        if (descEl) {
-          // If the runId exists in the <desc> element, it means that a running route has been clicked.
-          const runId = Number(descEl.innerHTML);
-          if (!runId) {
-            return;
-          }
-          if (selectedRunIdRef.current === runId) {
-            selectedRunIdRef.current = null;
-            locateActivity(runs.map((r) => r.run_id));
-          } else {
-            selectedRunIdRef.current = runId;
-            locateActivity([runId]);
-          }
-          return;
+    if (singleRunId !== null) return;
+    const frameId = requestAnimationFrame(() => {
+      const clusters = groupRunsByCityAnchor(runs, activities);
+      if (clusters.length >= 2) {
+        if (isTotal) {
+          clusters.sort((a, b) => a.firstVisit.localeCompare(b.firstVisit));
         }
-
-        const titleEl = target.querySelector('title');
-        if (titleEl) {
-          // If the runDate exists in the <title> element, it means that a date square has been clicked.
-          const [runDate] = titleEl.innerHTML.match(
-            /\d{4}-\d{1,2}-\d{1,2}/
-          ) || [`${+thisYear + 1}`];
-          const runIDsOnDate = runs
-            .filter((r) => r.start_date_local.slice(0, 10) === runDate)
-            .map((r) => r.run_id);
-          if (!runIDsOnDate.length) {
-            return;
-          }
-          if (selectedRunDateRef.current === runDate) {
-            selectedRunDateRef.current = null;
-            locateActivity(runs.map((r) => r.run_id));
-          } else {
-            selectedRunDateRef.current = runDate;
-            locateActivity(runIDsOnDate);
-          }
-        }
+        showTour(clusters, true);
+        return;
       }
-    };
-    svgStat.addEventListener('click', handleClick);
-    return () => {
-      svgStat && svgStat.removeEventListener('click', handleClick);
-    };
-  }, [year, locateActivity, runs, thisYear]);
+      const city = clusters[0];
+      const tracks = city?.trackRuns ?? runs;
+      setTour(
+        city && !tracks.length
+          ? { stops: clusters, selectedIndex: 0, play: false, isTotal }
+          : null
+      );
+      setViewState(city?.view ?? bounds);
+      if (tracks.length <= 1) {
+        displayedRunsRef.current = tracks;
+        setIsAnimating(false);
+        setAnimatedGeoData(geoJsonForRuns(tracks, darkRef.current));
+      } else {
+        startAnimation(tracks);
+      }
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [
+    runs,
+    activities,
+    bounds,
+    isTotal,
+    startAnimation,
+    singleRunId,
+    tourReplay,
+    showTour,
+  ]);
+
+  // Recolor the currently displayed subset on theme change without resetting camera or selection
+  const prevThemeRef = useRef(theme);
+  useEffect(() => {
+    if (prevThemeRef.current === theme) return;
+    prevThemeRef.current = theme;
+    const frameId = requestAnimationFrame(() => {
+      setIsAnimating(false);
+      setAnimatedGeoData(
+        geoJsonForRuns(displayedRunsRef.current, theme === 'dark')
+      );
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [theme]);
+
+  const locateFromSvgElement = useCallback(
+    (target: Element | null) => {
+      if (!target) return;
+
+      const descEl = target.querySelector('desc');
+      if (descEl) {
+        const runId = Number(descEl.textContent?.trim());
+        if (!runId) return;
+        if (selectedRunIdRef.current === runId) {
+          selectedRunIdRef.current = null;
+          locateActivity([], false);
+        } else {
+          selectedRunIdRef.current = runId;
+          selectedRunDateRef.current = null;
+          locateActivity([runId], false);
+        }
+        return;
+      }
+
+      const titleText = target.querySelector('title')?.textContent ?? '';
+      const match = titleText.match(/\d{4}-\d{1,2}-\d{1,2}/);
+      if (!match) return;
+      const [y, m, d] = match[0].split('-');
+      const runDate = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+      const runIDsOnDate = runs
+        .filter((r) => r.start_date_local.slice(0, 10) === runDate)
+        .map((r) => r.run_id);
+      if (!runIDsOnDate.length) return;
+      if (selectedRunDateRef.current === runDate) {
+        selectedRunDateRef.current = null;
+        locateActivity([], false);
+      } else {
+        selectedRunDateRef.current = runDate;
+        selectedRunIdRef.current = null;
+        locateActivity(runIDsOnDate, false);
+      }
+    },
+    [runs, locateActivity]
+  );
+
+  const handleSvgGridClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      const target = (e.target as Element | null)?.closest?.(
+        'path, polyline, rect'
+      );
+      if (!target || !e.currentTarget.contains(target)) return;
+      locateFromSvgElement(target);
+    },
+    [locateFromSvgElement]
+  );
 
   return (
     <Layout>
       <Helmet>
-        <html lang="en" data-theme={theme} />
+        <html lang="en" />
       </Helmet>
       <div className="w-full lg:w-1/3">
         <h1 className="my-12 mt-6 text-5xl font-extrabold italic">
-          <a href={siteUrl}>{siteTitle}</a>
+          <Link to="/">{siteTitle}</Link>
         </h1>
-        {(viewState.zoom ?? 0) <= 3 && IS_CHINESE ? (
+        {(viewState.zoom ?? 0) <= 3 && IS_CHINESE && !tour ? (
           <LocationStat
             changeYear={changeYear}
             changeCity={changeCity}
@@ -452,20 +563,44 @@ const Index = () => {
           title={title}
           viewState={viewState}
           geoData={animatedGeoData}
+          overviewClusters={overviewClusters}
+          tour={tour}
+          onSelectTourStop={handleSelectTourStop}
+          onBackToTourOverview={handleBackToTourOverview}
           setViewState={setViewState}
           changeYear={changeYear}
-          thisYear={year}
+          thisYear={
+            currentFilter.func === filterYearRuns ? currentFilter.item : ''
+          }
           animationTrigger={animationTrigger}
         />
         {year === 'Total' ? (
-          <SVGStat />
+          <SVGStat onGridClick={handleSvgGridClick} />
         ) : (
-          <RunTable
-            runs={runs}
-            locateActivity={locateActivity}
-            runIndex={runIndex}
-            setRunIndex={setRunIndex}
-          />
+          <>
+            {currentFilter.func !== filterYearRuns && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--color-hr)] px-3 py-2 text-sm">
+                <span>
+                  {IS_CHINESE
+                    ? `当前筛选：${currentFilter.item}`
+                    : `Filtered by ${currentFilter.item}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => changeYear('Total')}
+                  className="cursor-pointer rounded border border-[var(--color-primary)] bg-transparent px-3 py-1 text-[var(--color-primary)]"
+                >
+                  {IS_CHINESE ? '清除筛选，查看全部' : 'Clear filter'}
+                </button>
+              </div>
+            )}
+            <RunTable
+              runs={runs}
+              locateActivity={locateActivity}
+              runIndex={runIndex}
+              setRunIndex={setRunIndex}
+            />
+          </>
         )}
       </div>
       {/* Enable Audiences in Vercel Analytics: https://vercel.com/docs/concepts/analytics/audiences/quickstart */}
