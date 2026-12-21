@@ -54,7 +54,9 @@ export const SimpleBarChart = memo(function SimpleBarChart({
 }: SimpleBarChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState(520);
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [pointerIdx, setPointerIdx] = useState<number | null>(null);
+  const [focusedIdx, setFocusedIdx] = useState<number | null>(null);
+  const hoveredIdx = pointerIdx ?? focusedIdx;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -116,9 +118,10 @@ export const SimpleBarChart = memo(function SimpleBarChart({
     <div
       ref={containerRef}
       className="relative h-full w-full select-none"
-      onMouseLeave={() => setHoveredIdx(null)}
+      onMouseLeave={() => setPointerIdx(null)}
     >
       <svg
+        role="group"
         width={VB_W}
         height={VB_H}
         viewBox={`0 0 ${VB_W} ${VB_H}`}
@@ -128,7 +131,7 @@ export const SimpleBarChart = memo(function SimpleBarChart({
         {ticks.map((tick) => {
           const y = PAD_T + plotH - (tick / max) * plotH;
           return (
-            <g key={tick}>
+            <g key={tick} aria-hidden="true">
               <line
                 x1={PAD_L}
                 x2={VB_W - PAD_R}
@@ -188,6 +191,7 @@ export const SimpleBarChart = memo(function SimpleBarChart({
               )}
               {showLabel && (
                 <text
+                  aria-hidden="true"
                   x={cx}
                   y={VB_H - 5}
                   textAnchor="middle"
@@ -198,14 +202,37 @@ export const SimpleBarChart = memo(function SimpleBarChart({
                   {d.label}
                 </text>
               )}
-              {/* Full-slot invisible hit target for effortless hovering */}
+              {/* One tab stop per chart, including slots with zero distance. */}
               <rect
+                role="img"
+                aria-label={`${d.label}: ${d.value} ${unit}`}
+                tabIndex={i === (focusedIdx ?? 0) ? 0 : -1}
                 x={PAD_L + i * slotW}
                 y={PAD_T}
                 width={slotW}
                 height={plotH}
                 fill="transparent"
-                onMouseEnter={() => setHoveredIdx(i)}
+                onMouseEnter={() => setPointerIdx(i)}
+                onFocus={() => {
+                  setPointerIdx(null);
+                  setFocusedIdx(i);
+                }}
+                onBlur={() => setFocusedIdx(null)}
+                onKeyDown={(event) => {
+                  const next = {
+                    ArrowLeft: i - 1,
+                    ArrowRight: i + 1,
+                    Home: 0,
+                    End: data.length - 1,
+                  }[event.key];
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  const slots =
+                    containerRef.current?.querySelectorAll<SVGRectElement>(
+                      'rect[tabindex]'
+                    );
+                  slots?.[next]?.focus();
+                }}
               />
             </g>
           );
@@ -214,6 +241,7 @@ export const SimpleBarChart = memo(function SimpleBarChart({
 
       {hovered && (
         <div
+          aria-hidden="true"
           className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border px-2.5 py-1.5 text-xs shadow-md"
           style={{
             left: `${hoveredLeftPct}%`,

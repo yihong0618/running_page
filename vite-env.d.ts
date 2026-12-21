@@ -26,6 +26,7 @@ declare module 'virtual:china-provinces-paths' {
     name: string;
     adcode: number;
     path: string;
+    tiny: boolean;
   }
   const paths: SimplifiedProvincePath[];
   export default paths;

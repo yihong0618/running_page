@@ -76,8 +76,9 @@ const ChinaMapSvg = memo(function ChinaMapSvg({
             fill={fill}
             data-visited={visited ? 'true' : undefined}
             data-selected={isSelected ? 'true' : undefined}
-            stroke="var(--color-bg)"
-            strokeWidth="0.5"
+            stroke={feature.tiny ? fill : 'var(--color-bg)'}
+            strokeWidth={feature.tiny && visited ? 2 : 0.5}
+            strokeLinejoin={feature.tiny ? 'round' : undefined}
             className={`province-path transition-[fill] duration-150 ${visited ? 'cursor-pointer' : 'cursor-default'}`}
             onMouseEnter={() => onHoverProvince(name)}
             role={visited && onSelectProvince ? 'button' : undefined}

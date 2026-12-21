@@ -19,6 +19,8 @@ import MapGL, {
 import useActivities from '../../hooks/useActivities';
 import {
   IS_CHINESE,
+  MAP_TILE_VENDOR,
+  MAP_TILE_ACCESS_TOKEN,
   ROAD_LABEL_DISPLAY,
   PROVINCE_FILL_COLOR,
   COUNTRY_FILL_COLOR,
@@ -32,6 +34,7 @@ import {
   Coordinate,
   IViewState,
   geoJsonForMap,
+  getMapStyle,
   isTouchDevice,
 } from '../../utils/geoUtils';
 import {
@@ -46,7 +49,7 @@ import type { FeatureCollection } from 'geojson';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { RPGeometry } from '../../static/run_countries';
 import LightsControl from './LightsControl';
-import { useTheme } from '../../hooks/useTheme';
+import { getMapThemeFromCurrentTheme, useTheme } from '../../hooks/useTheme';
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -290,11 +293,20 @@ const RunMap = ({
   const [mapGeoData, setMapGeoData] =
     useState<FeatureCollection<RPGeometry> | null>(null);
   const isLoadingMapDataRef = useRef(false);
-  const [mapError, setMapError] = useState<string | null>(null);
+  const [mapError, setMapError] = useState(false);
   const [hoveredStopIndex, setHoveredStopIndex] = useState<number | null>(null);
 
   const { theme } = useTheme();
-  const brandMapStyle = useBrandMapStyle(theme === 'dark');
+  const styleUrl = getMapStyle(
+    MAP_TILE_VENDOR,
+    getMapThemeFromCurrentTheme(theme),
+    MAP_TILE_ACCESS_TOKEN
+  );
+  const {
+    style: brandMapStyle,
+    error: styleError,
+    retry,
+  } = useBrandMapStyle(theme === 'dark', styleUrl);
   const fallbackMapStyle = useMemo(
     () => fallbackBrandMapStyle(theme === 'dark'),
     [theme]
@@ -398,9 +410,7 @@ const RunMap = ({
           return;
         }
         console.error('Map style error:', e);
-        setMapError(
-          'Map tiles failed to load. Please check your internet connection.'
-        );
+        setMapError(true);
       };
 
       map.on('error', handleStyleError);
@@ -418,17 +428,14 @@ const RunMap = ({
   const lastRouteKeyRef = useRef<string | null>(null);
 
   // Memoize filter arrays to prevent recreating them on every render
-  const filterProvinces = useMemo(() => {
-    const filtered = provinces.slice();
-    filtered.unshift('in', 'name');
-    return filtered;
-  }, [provinces]);
-
-  const filterCountries = useMemo(() => {
-    const filtered = countries.slice();
-    filtered.unshift('in', 'name');
-    return filtered;
-  }, [countries]);
+  const filterProvinces = useMemo<['in', 'name', ...string[]]>(
+    () => ['in', 'name', ...provinces],
+    [provinces]
+  );
+  const filterCountries = useMemo<['in', 'name', ...string[]]>(
+    () => ['in', 'name', ...countries],
+    [countries]
+  );
 
   // Apply layer visibility when lights setting changes
   useEffect(() => {
@@ -579,6 +586,9 @@ const RunMap = ({
         isIndoorRun: isIndoor,
       };
     }, [geoData, disableSingleRunAnimation]);
+
+  const showTourDock =
+    sortedTourStops.length >= 2 && (!isSingleRun || activeTourCity != null);
 
   const onMove = useCallback(
     ({ viewState }: { viewState: IViewState }) => {
@@ -737,18 +747,26 @@ const RunMap = ({
         cooperativeGestures={isTouchDevice()}
         localIdeographFontFamily="sans-serif"
       >
-        {mapError && (
-          <div className={styles.mapErrorNotification}>
-            <span>⚠️ {mapError}</span>
-            <button type="button" onClick={() => window.location.reload()}>
-              Reload Page
+        {(styleError || mapError) && (
+          <div className={styles.mapErrorNotification} role="alert">
+            <span>
+              {IS_CHINESE ? '底图加载失败' : 'Basemap failed to load'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMapError(false);
+                retry();
+              }}
+            >
+              {IS_CHINESE ? '重试' : 'Retry'}
             </button>
             <a
               href="https://github.com/yihong0618/running_page#map-tiles-customization"
               target="_blank"
               rel="noopener noreferrer"
             >
-              Troubleshooting Guide
+              {IS_CHINESE ? '排查指南' : 'Troubleshooting Guide'}
             </a>
           </div>
         )}
@@ -973,7 +991,7 @@ const RunMap = ({
         <span
           className={styles.runTitle}
           style={
-            !isSingleRun && sortedTourStops.length >= 2
+            showTourDock
               ? {
                   bottom: 52,
                   left: 14,
@@ -1080,10 +1098,8 @@ const RunMap = ({
           {tourLabelLayout.map(({ pt, showLabel, lx, ly, labelW, labelH }) => {
             if (!showLabel) return null;
             const sparseMode = tourLabelLayout.length <= 4;
-            const isHovered = hoveredStopIndex === pt.stopIndex;
             const dimmed =
               hoveredStopIndex !== null && hoveredStopIndex !== pt.stopIndex;
-            if (isHovered) return null; // Replaced by crisp hover popover above dot
             return (
               <button
                 type="button"
@@ -1235,7 +1251,7 @@ const RunMap = ({
           )}
         </div>
       )}
-      {!isSingleRun && sortedTourStops.length >= 2 && onSelectTourStop && (
+      {showTourDock && onSelectTourStop && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}

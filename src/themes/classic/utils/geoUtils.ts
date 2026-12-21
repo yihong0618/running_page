@@ -1,9 +1,10 @@
-import * as mapboxPolyline from '@mapbox/polyline';
+import mapboxPolyline from '@mapbox/polyline';
 import gcoord from 'gcoord';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { FeatureCollection, LineString, Point, Feature } from 'geojson';
 import type { GeoJsonProperties } from 'geojson';
 import { decodePolylineWithBBox } from '@core/polyline';
+import { MAPBOX_TOKEN as configuredMapboxToken } from '@core/config';
 import type { RPGeometry } from '../static/run_countries';
 import worldGeoJsonUrl from '../static/world.zh.json?url';
 import { getMapThemeFromCurrentTheme } from '../hooks/useTheme';
@@ -14,6 +15,7 @@ import {
   MAIN_COLOR,
   MAP_TILE_STYLE_DARK,
   MAP_TILE_STYLES,
+  MAPBOX_TOKEN,
   NEED_FIX_MAP,
   RUN_COLOR_DARK,
   RUN_COLOR_LIGHT,
@@ -614,7 +616,7 @@ export const groupRunsByCityAnchor = (
       explicitKeyCache
     );
     const ca = explicitKey ? anchors.get(explicitKey) : undefined;
-    if (ca && pc && distanceKm(pc, ca) > 60) {
+    if (geo.indoor && ca && pc && distanceKm(pc, ca) > 60) {
       const shifted = geo.coords.map(([x, y]): Coordinate => [
         x - pc[0] + ca[0],
         y - pc[1] + ca[1],
@@ -845,12 +847,16 @@ export const getMapStyle = (
   styleName: string,
   token: string
 ) => {
-  const style = getMapTileVendorStyles(vendor)?.[styleName];
-  if (!style) {
-    return MAP_TILE_STYLES.default;
+  const styles = getMapTileVendorStyles(vendor);
+  if (!styles) return MAP_TILE_STYLES.mapcn['osm-bright'];
+  const style = styles[styleName] ?? Object.values(styles)[0];
+  if (vendor === 'mapbox' && style.startsWith('mapbox://styles/')) {
+    const id = style.slice('mapbox://styles/'.length);
+    const accessToken = token || configuredMapboxToken || MAPBOX_TOKEN;
+    return `https://api.mapbox.com/styles/v1/${id}?access_token=${encodeURIComponent(accessToken)}`;
   }
   if (vendor === 'maptiler' || vendor === 'stadiamaps') {
-    return style + token;
+    return style + encodeURIComponent(token);
   }
   return style;
 };

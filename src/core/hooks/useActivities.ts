@@ -136,11 +136,13 @@ let activityDataCache: Activity[] | null = null;
 let activityDataError: unknown = null;
 let activityDataPromise: Promise<Activity[]> | null = null;
 
-let polylinesLoaded = false;
+type PolylineStatus = 'loading' | 'ready' | Error;
+let polylineStatus: PolylineStatus = 'loading';
 let polylinesPromise: Promise<Activity[]> | null = null;
 const polylineListeners = new Set<() => void>();
 
-function notifyPolylinesReady() {
+function setPolylineStatus(status: PolylineStatus) {
+  polylineStatus = status;
   for (const listener of polylineListeners) listener();
 }
 
@@ -170,9 +172,6 @@ export const loadActivityData = (): Promise<Activity[]> => {
  * onto the existing Activity objects in-place (preserving WeakMap index caches!).
  */
 export const loadActivityPolylines = (): Promise<Activity[]> => {
-  if (polylinesLoaded && activityDataCache) {
-    return Promise.resolve(activityDataCache);
-  }
   polylinesPromise ??= Promise.all([
     loadActivityData(),
     fetch(polylinesUrl).then((response) => {
@@ -183,28 +182,31 @@ export const loadActivityPolylines = (): Promise<Activity[]> => {
     }),
   ])
     .then(([activities, polylines]) => {
-      const len = Math.min(activities.length, polylines.length);
-      for (let i = 0; i < len; i++) {
+      if (!Array.isArray(polylines) || polylines.length !== activities.length) {
+        throw new Error('Route data does not match activities');
+      }
+      for (let i = 0; i < activities.length; i++) {
         const poly = polylines[i];
         activities[i].summary_polyline = poly || null;
       }
-      polylinesLoaded = true;
-      notifyPolylinesReady();
+      setPolylineStatus('ready');
       return activities;
     })
     .catch((error: unknown) => {
-      polylinesPromise = null;
-      throw error;
+      const failure = error instanceof Error ? error : new Error(String(error));
+      setPolylineStatus(failure);
+      throw failure;
     });
 
   return polylinesPromise;
 };
 
 export const preloadActivityData = () => {
-  void loadActivityData();
+  // getActivityData throws the cached error when the lazy theme renders.
+  void loadActivityData().catch(() => {});
 };
 
-export const arePolylinesLoaded = () => polylinesLoaded;
+const getPolylineStatus = () => polylineStatus;
 
 const subscribePolylines = (listener: () => void) => {
   polylineListeners.add(listener);
@@ -213,28 +215,38 @@ const subscribePolylines = (listener: () => void) => {
   };
 };
 
-export function useActivityPolylinesReady(): boolean {
-  const ready = useSyncExternalStore(
+export function retryActivityPolylines() {
+  if (!(polylineStatus instanceof Error)) return;
+  polylinesPromise = null;
+  setPolylineStatus('loading');
+}
+
+export function useActivityPolylines() {
+  const status = useSyncExternalStore(
     subscribePolylines,
-    arePolylinesLoaded,
-    arePolylinesLoaded
+    getPolylineStatus,
+    getPolylineStatus
   );
 
   useEffect(() => {
-    if (!polylinesLoaded) {
-      void loadActivityPolylines();
+    if (status === 'loading') {
+      // The store publishes failures to all readers, including Suspense.
+      void loadActivityPolylines().catch(() => {});
     }
-  }, []);
+  }, [status]);
 
-  return ready;
+  return {
+    ready: status === 'ready',
+    error: status instanceof Error ? status : null,
+  };
 }
 
 export const resetActivityData = () => {
   activityDataCache = null;
   activityDataError = null;
   activityDataPromise = null;
-  polylinesLoaded = false;
   polylinesPromise = null;
+  setPolylineStatus('loading');
 };
 
 export const getActivityData = (): Activity[] => {
@@ -248,7 +260,8 @@ export const getActivityData = (): Activity[] => {
  */
 export const getActivityDataWithPolylines = (): Activity[] => {
   if (activityDataError) throw activityDataError;
-  if (activityDataCache && polylinesLoaded) return activityDataCache;
+  if (polylineStatus instanceof Error) throw polylineStatus;
+  if (activityDataCache && polylineStatus === 'ready') return activityDataCache;
   throw loadActivityPolylines();
 };
 

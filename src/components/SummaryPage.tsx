@@ -127,10 +127,7 @@ const SummaryCard = memo(function SummaryCard({
           </div>
         ))}
       </dl>
-      <div
-        role="img"
-        aria-label={`${label}: ${chart.map((d) => `${d.label}: ${d.km} km`).join(', ')}`}
-      >
+      <div role="group" aria-label={`${label} · ${chartUnit} · km`}>
         <div className="h-40 w-full min-w-0">
           <SimpleBarChart data={chartData} unit="km" height={160} />
         </div>

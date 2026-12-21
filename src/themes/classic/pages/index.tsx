@@ -224,7 +224,7 @@ const Index = () => {
   const darkRef = useRef(theme === 'dark');
   const displayedRunsRef = useRef<Activity[]>(runs);
   // Precompute the feature list for the current animation so each tick slices cleanly
-  const animationFeaturesRef = useRef<FeatureCollection['features']>([]);
+  const animationFeaturesRef = useRef<typeof geoData.features>([]);
   useEffect(() => {
     geoDataRef.current = geoData;
     darkRef.current = theme === 'dark';
@@ -559,7 +559,7 @@ const Index = () => {
             : []
           : selectedRuns;
       displayedRunsRef.current = displayList;
-      const selectedGeoData = geoJsonForRuns(displayList, theme === 'dark');
+      const selectedGeoData = geoJsonForRuns(displayList, darkRef.current);
       const selectedBounds = getBoundsForGeoData(selectedGeoData);
 
       // Stop any existing animation
@@ -595,7 +595,7 @@ const Index = () => {
       setDisableSingleRunAnimation(false);
       scrollToMap();
     },
-    [runs, activities, theme, stopTour]
+    [runs, activities, stopTour]
   );
 
   // Auto locate activity when singleRunId is set and activities are loaded

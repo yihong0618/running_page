@@ -343,6 +343,7 @@ function simplifyProjectedRing(
     if (y > maxY) maxY = y;
   }
 
+  if (toleranceSq === 0) return ring.map((_, i) => [px[i], py[i]]);
   // Drop sub-pixel island specks (< 0.7px wide AND < 0.7px tall)
   if (maxX - minX < 0.7 && maxY - minY < 0.7) return [];
 
@@ -394,14 +395,15 @@ function simplifyProjectedRing(
   for (let i = 0; i < n; i++) {
     if (keep[i]) out.push([px[i], py[i]]);
   }
-  return out.length >= 3 ? out : [];
+  // A closed GeoJSON ring repeats its first point at the end.
+  return out.length >= 4 ? out : [];
 }
 
-function ringToSvgPath(pts: [number, number][]): string {
+function ringToSvgPath(pts: [number, number][], precision = 1): string {
   if (pts.length < 3) return '';
-  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  let d = `M${pts[0][0].toFixed(precision)},${pts[0][1].toFixed(precision)}`;
   for (let i = 1; i < pts.length; i++) {
-    d += `L${pts[i][0].toFixed(1)},${pts[i][1].toFixed(1)}`;
+    d += `L${pts[i][0].toFixed(precision)},${pts[i][1].toFixed(precision)}`;
   }
   return d + 'Z';
 }
@@ -423,7 +425,12 @@ export function chinaMapPathsPlugin(rootDir: string): Plugin {
         features: ChinaGeoFeature[];
       };
       const toleranceSq = 0.45 * 0.45; // 0.45px in 260x190 SVG space
-      const items: { name: string; adcode: number; path: string }[] = [];
+      const items: {
+        name: string;
+        adcode: number;
+        path: string;
+        tiny: boolean;
+      }[] = [];
 
       for (const f of raw.features) {
         if (!f.properties?.name) continue;
@@ -438,11 +445,20 @@ export function chinaMapPathsPlugin(rootDir: string): Plugin {
             segs.push(ringToSvgPath(simplified));
           }
         }
+        // Keep the original outlines if simplification erased a whole region (Macau).
+        const tiny = segs.length === 0;
+        if (tiny) {
+          for (const ring of rings) {
+            const path = ringToSvgPath(simplifyProjectedRing(ring, 0), 2);
+            if (path) segs.push(path);
+          }
+        }
         if (segs.length > 0) {
           items.push({
             name: f.properties.name,
             adcode: f.properties.adcode,
             path: segs.join(' '),
+            tiny,
           });
         }
       }

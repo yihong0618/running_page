@@ -16,13 +16,10 @@ import {
   decodePolylineOverview,
   decodePolylineWithBBox,
 } from '../core/polyline';
-import { useActivityPolylinesReady } from '../hooks/useActivities';
+import { useActivityPolylines } from '../hooks/useActivities';
+import { RouteLoadError } from './RouteLoadError';
 import { useLocale } from '../hooks/useLocale';
-import {
-  clearBrandMapStyleCache,
-  fallbackBrandMapStyle,
-  useBrandMapStyle,
-} from '../core/mapStyle';
+import { fallbackBrandMapStyle, useBrandMapStyle } from '../core/mapStyle';
 import './RouteMap.css';
 
 setWorkerUrl(maplibreWorkerUrl);
@@ -93,7 +90,7 @@ export function RouteMapCanvas({
 }: RouteMapProps) {
   const { locale } = useLocale();
   const zh = locale === 'zh';
-  const polylinesReady = useActivityPolylinesReady();
+  const { ready: polylinesReady, error: routeError } = useActivityPolylines();
   const panelRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -101,11 +98,15 @@ export function RouteMapCanvas({
   const cameraRef = useRef<CameraOptions | null>(null);
   const fittedRef = useRef<unknown>(null);
   const lastUploadedRoutesRef = useRef<unknown>(null);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(
+  const [mapStatus, setMapStatus] = useState<'loading' | 'ready' | 'error'>(
     'loading'
   );
-  const [retry, setRetry] = useState(0);
-  const brandStyle = useBrandMapStyle(dark !== false, retry);
+  const {
+    style: brandStyle,
+    error: styleError,
+    retry,
+  } = useBrandMapStyle(dark !== false);
+  const status = styleError ? 'error' : brandStyle ? mapStatus : 'loading';
   const style = useMemo(
     () =>
       (brandStyle ?? fallbackBrandMapStyle(dark !== false)) as Parameters<
@@ -289,19 +290,19 @@ export function RouteMapCanvas({
     const onError = (event: MapEventType['error']) => {
       if (!isNonFatalError(event) && !map.isStyleLoaded()) {
         styleFailed = true;
-        setStatus('error');
+        setMapStatus('error');
       }
     };
     const onStyleLoad = () => {
       window.clearTimeout(timer);
-      if (!styleFailed) setStatus('ready');
+      if (!styleFailed) setMapStatus('ready');
     };
     const onIdle = () => {
-      if (!styleFailed) setStatus('ready');
+      if (!styleFailed) setMapStatus('ready');
     };
     const onLoading = () => {
       styleFailed = false;
-      setStatus('loading');
+      setMapStatus('loading');
     };
     map.on('error', onError);
     map.on('idle', onIdle);
@@ -316,7 +317,7 @@ export function RouteMapCanvas({
     timer = window.setTimeout(() => {
       if (!map.isStyleLoaded()) {
         styleFailed = true;
-        setStatus('error');
+        setMapStatus('error');
       }
     }, 15000);
     return () => {
@@ -326,7 +327,7 @@ export function RouteMapCanvas({
       map.off('style.load', onStyleLoad);
       map.off('styledataloading', onLoading);
     };
-  }, [style, retry, zh]);
+  }, [style, zh]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -340,7 +341,7 @@ export function RouteMapCanvas({
     return () => {
       map.off('style.load', onStyleLoad);
     };
-  }, [drawRoutes, style, retry, zh]);
+  }, [drawRoutes, style, zh]);
 
   useEffect(() => {
     let wasFullscreen = document.fullscreenElement === panelRef.current;
@@ -374,18 +375,22 @@ export function RouteMapCanvas({
           <h2 className="text-base font-semibold">
             {zh ? '路线地图' : 'Route map'}
           </h2>
-          <p
-            className="truncate text-xs text-[var(--color-muted)]"
-            title={selectedActivity?.name}
-          >
-            {selectedActivity
-              ? `${selectedActivity.name} · ${(selectedActivity.distance / 1000).toFixed(1)} km`
-              : polylinesReady
-                ? `${routes.length.toLocaleString()} ${zh ? '条轨迹' : 'routes'}`
-                : zh
-                  ? '正在加载轨迹…'
-                  : 'Loading routes…'}
-          </p>
+          {routeError ? (
+            <RouteLoadError />
+          ) : (
+            <p
+              className="truncate text-xs text-[var(--color-muted)]"
+              title={selectedActivity?.name}
+            >
+              {selectedActivity
+                ? `${selectedActivity.name} · ${(selectedActivity.distance / 1000).toFixed(1)} km`
+                : polylinesReady
+                  ? `${routes.length.toLocaleString()} ${zh ? '条轨迹' : 'routes'}`
+                  : zh
+                    ? '正在加载轨迹…'
+                    : 'Loading routes…'}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 gap-2">
           {selectedActivity && onClearSelection && (
@@ -450,9 +455,8 @@ export function RouteMapCanvas({
             type="button"
             className="route-map-action"
             onClick={() => {
-              clearBrandMapStyleCache(dark !== false);
-              setStatus('loading');
-              setRetry((value) => value + 1);
+              setMapStatus('loading');
+              retry();
             }}
           >
             {zh ? '重试' : 'Retry'}

@@ -1,12 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { exportCard } from '../utils/exportCard';
 import { RouteMap } from './RouteMap';
+import { RouteLoadError } from './RouteLoadError';
 import type { Activity } from '../types';
 import {
   getAvailableYears,
   formatDistance,
   formatPace,
-  useActivityPolylinesReady,
+  useActivityPolylines,
 } from '../hooks/useActivities';
 import {
   filterActivities,
@@ -131,7 +132,7 @@ export function TracksPage({
 }: TracksPageProps) {
   const { locale } = useLocale();
   const isDark = dark !== false;
-  const polylinesReady = useActivityPolylinesReady();
+  const { ready: polylinesReady, error: routeError } = useActivityPolylines();
   const trackColors = getTrackColors(isDark);
   const actIndex = getActivityIndex(activities);
   const allYears = useMemo(() => getAvailableYears(activities), [activities]);
@@ -671,7 +672,9 @@ export function TracksPage({
                 )}
               </p>
             )}
-            {clustering ? (
+            {routeError ? (
+              <RouteLoadError />
+            ) : clustering ? (
               <div className="flex flex-wrap gap-1">
                 {trackPlaceholders.map((placeholder) => (
                   <div

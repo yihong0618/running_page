@@ -104,8 +104,8 @@ const BASE_STYLE_URLS = {
   light: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
 } as const;
 
-const stylePromises = new Map<'dark' | 'light', Promise<BrandStyleSpec>>();
-const resolvedStyles = new Map<'dark' | 'light', BrandStyleSpec>();
+const stylePromises = new Map<string, Promise<BrandStyleSpec>>();
+const resolvedStyles = new Map<string, BrandStyleSpec>();
 
 function buildBrandStyle(raw: BrandStyleSpec, dark: boolean): BrandStyleSpec {
   const p = dark ? DARK_PALETTE : LIGHT_PALETTE;
@@ -216,31 +216,52 @@ export function fallbackBrandMapStyle(dark: boolean): BrandStyleSpec {
   };
 }
 
-export function getBrandMapStyleSync(
-  dark: boolean
-): BrandStyleSpec | undefined {
-  return resolvedStyles.get(dark ? 'dark' : 'light');
+// MapLibre needs HTTP URLs for resources inside a Mapbox style as well.
+function resolveMapboxResources(style: BrandStyleSpec, url: string) {
+  const { origin, search } = new URL(url);
+  if (
+    typeof style.sprite === 'string' &&
+    style.sprite.startsWith('mapbox://sprites/')
+  ) {
+    style.sprite = `${origin}/styles/v1/${style.sprite.slice('mapbox://sprites/'.length)}/sprite${search}`;
+  }
+  if (
+    typeof style.glyphs === 'string' &&
+    style.glyphs.startsWith('mapbox://fonts/')
+  ) {
+    style.glyphs = `${origin}/fonts/v1/${style.glyphs.slice('mapbox://fonts/'.length)}${search}`;
+  }
+  for (const source of Object.values(style.sources) as { url?: string }[]) {
+    if (source.url?.startsWith('mapbox://')) {
+      const tileset = source.url.slice('mapbox://'.length);
+      source.url = `${origin}/v4/${tileset}.json${search}&secure`;
+    }
+  }
 }
 
-export function loadBrandMapStyle(dark: boolean): Promise<BrandStyleSpec> {
-  const key = dark ? 'dark' : 'light';
-  const resolved = resolvedStyles.get(key);
-  if (resolved) return Promise.resolve(resolved);
-  const pending = stylePromises.get(key);
+export function loadBrandMapStyle(url: string): Promise<BrandStyleSpec> {
+  const pending = stylePromises.get(url);
   if (pending) return pending;
 
   const request = (async () => {
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(BASE_STYLE_URLS[key]);
+        const response = await fetch(url);
         if (!response.ok) {
           throw new Error(`Map style HTTP ${response.status}`);
         }
         const raw = (await response.json()) as BrandStyleSpec;
-        const styled = buildBrandStyle(raw, dark);
-        resolvedStyles.set(key, styled);
-        return styled;
+        if (raw.version !== 8 || !raw.sources || !Array.isArray(raw.layers)) {
+          throw new Error('Invalid map style');
+        }
+        if (url.startsWith('https://api.mapbox.com/styles/v1/')) {
+          resolveMapboxResources(raw, url);
+        }
+        // Only the built-in CARTO styles use the layer IDs in our palette.
+        if (url === BASE_STYLE_URLS.dark) return buildBrandStyle(raw, true);
+        if (url === BASE_STYLE_URLS.light) return buildBrandStyle(raw, false);
+        return raw;
       } catch (error) {
         lastError = error;
       }
@@ -248,42 +269,55 @@ export function loadBrandMapStyle(dark: boolean): Promise<BrandStyleSpec> {
     throw lastError;
   })();
 
-  stylePromises.set(key, request);
-  request.catch(() => {
-    if (stylePromises.get(key) === request) stylePromises.delete(key);
-  });
+  stylePromises.set(url, request);
+  request.then(
+    (style) => {
+      if (stylePromises.get(url) === request) resolvedStyles.set(url, style);
+    },
+    () => {
+      if (stylePromises.get(url) === request) stylePromises.delete(url);
+    }
+  );
   return request;
-}
-
-export function clearBrandMapStyleCache(dark: boolean): void {
-  const key = dark ? 'dark' : 'light';
-  stylePromises.delete(key);
-  resolvedStyles.delete(key);
 }
 
 export function useBrandMapStyle(
   dark: boolean,
-  retry = 0
-): BrandStyleSpec | null {
-  const [style, setStyle] = useState<BrandStyleSpec | null>(
-    () => getBrandMapStyleSync(dark) ?? null
-  );
+  url: string = BASE_STYLE_URLS[dark ? 'dark' : 'light']
+) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{
+    url: string;
+    style: BrandStyleSpec | null;
+    error: Error | null;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
-    const cached = getBrandMapStyleSync(dark);
-    const source = cached ? Promise.resolve(cached) : loadBrandMapStyle(dark);
-    source
-      .then((loaded) => {
-        if (active) setStyle(loaded);
-      })
-      .catch((error) => {
-        console.error('Failed to load map style:', error);
-      });
+    loadBrandMapStyle(url).then(
+      (style) => {
+        if (active) setResult({ url, style, error: null });
+      },
+      (error) => {
+        if (active) setResult({ url, style: null, error });
+      }
+    );
     return () => {
       active = false;
     };
-  }, [dark, retry]);
+  }, [url, attempt]);
 
-  return style;
+  function retry() {
+    stylePromises.delete(url);
+    resolvedStyles.delete(url);
+    setResult(null);
+    setAttempt((value) => value + 1);
+  }
+
+  return {
+    style:
+      result?.url === url ? result.style : (resolvedStyles.get(url) ?? null),
+    error: result?.url === url ? result.error : null,
+    retry,
+  };
 }
