@@ -8,7 +8,7 @@ import React, {
 import { setWorkerUrl } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import Map, {
+import MapGL, {
   Layer,
   Source,
   FullscreenControl,
@@ -300,7 +300,7 @@ const RunMap = ({
     [theme]
   );
   const mapStyle = (brandMapStyle ?? fallbackMapStyle) as React.ComponentProps<
-    typeof Map
+    typeof MapGL
   >['mapStyle'];
   const singleRunColor =
     theme === 'dark' ? SINGLE_RUN_COLOR_DARK : SINGLE_RUN_COLOR_LIGHT;
@@ -724,7 +724,7 @@ const RunMap = ({
 
   return (
     <div ref={mapWrapperRef} style={wrapperStyle}>
-      <Map
+      <MapGL
         {...viewState}
         onMove={onMove}
         onClick={handleMapClick}
@@ -998,7 +998,7 @@ const RunMap = ({
           position={'bottom-right'}
           style={{ opacity: 0.3 }}
         />
-      </Map>
+      </MapGL>
       {tourLabelLayout.length > 0 && !isSingleRun && (
         <div
           style={{
