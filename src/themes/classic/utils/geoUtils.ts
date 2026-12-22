@@ -456,6 +456,16 @@ const resolveExplicitCityKey = (
   return key;
 };
 
+const medianCenter = (points: Coordinate[]): Coordinate => {
+  const xs = points.map((p) => p[0]).sort((a, b) => a - b);
+  const ys = points.map((p) => p[1]).sort((a, b) => a - b);
+  const m = points.length >> 1;
+  return [
+    points.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2,
+    points.length % 2 ? ys[m] : (ys[m - 1] + ys[m]) / 2,
+  ];
+};
+
 const getCityResolutionContext = (
   allActivities: Activity[]
 ): CityResolutionContext => {
@@ -512,13 +522,7 @@ const getCityResolutionContext = (
 
   const anchors = new Map<string, Coordinate>();
   for (const [key, list] of outdoorByCity) {
-    const xs = list.map((p) => p[0]).sort((a, b) => a - b);
-    const ys = list.map((p) => p[1]).sort((a, b) => a - b);
-    const m = list.length >> 1;
-    anchors.set(key, [
-      list.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2,
-      list.length % 2 ? ys[m] : (ys[m - 1] + ys[m]) / 2,
-    ]);
+    anchors.set(key, medianCenter(list));
   }
 
   cityContextCache = {
@@ -644,12 +648,27 @@ export const groupRunsByCityAnchor = (
   }
 
   return [...groups.values(), ...unnamed]
-    .map((group) => ({
-      ...group,
-      view: group.trackRuns.length
-        ? getBoundsForGeoData(geoJsonForRuns(group.trackRuns))
-        : { longitude: group.center[0], latitude: group.center[1], zoom: 10 },
-    }))
+    .map((group) => {
+      // Keep lifetime anchors for city resolution and route validation, but
+      // place the marker (and connecting line) using the selected outdoor runs.
+      const selectedCenters = group.trackRuns
+        .filter(
+          (run) => run.subtype !== 'indoor' && run.subtype !== 'treadmill'
+        )
+        .map((run) => getRunGeo(run).center)
+        .filter((center): center is Coordinate => center !== null);
+      const center = selectedCenters.length
+        ? medianCenter(selectedCenters)
+        : group.center;
+
+      return {
+        ...group,
+        center,
+        view: group.trackRuns.length
+          ? getBoundsForGeoData(geoJsonForRuns(group.trackRuns))
+          : { longitude: center[0], latitude: center[1], zoom: 10 },
+      };
+    })
     .sort((a, b) => b.runs.length - a.runs.length);
 };
 
