@@ -205,18 +205,14 @@ class Track:
         }
 
     def _calc_moving_time(self, trackpoints, seconds_threshold=10):
-        moving_time = 0
+        moving_time = datetime.timedelta(0)
+        threshold = datetime.timedelta(seconds=seconds_threshold)
         try:
-            start_time = self.start_time
             for i in range(1, len(trackpoints)):
-                if trackpoints[i].time - trackpoints[i - 1].time <= datetime.timedelta(
-                    seconds=seconds_threshold
-                ):
-                    moving_time += (
-                        trackpoints[i].time.timestamp() - start_time.timestamp()
-                    )
-                start_time = trackpoints[i].time
-            return int(moving_time)
+                gap = trackpoints[i].time - trackpoints[i - 1].time
+                if datetime.timedelta(0) < gap <= threshold:
+                    moving_time += gap
+            return int(moving_time.total_seconds())
         except Exception as e:  # noqa: BLE001
             print(f"Error calculating moving time: {e}")
             return 0
