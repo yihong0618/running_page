@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -9,18 +10,25 @@ import {
 import { DEFAULT_THEME } from './config';
 
 export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = ThemeMode | 'system';
 
 const STORAGE_KEY = 'theme';
+const PREFERS_DARK = '(prefers-color-scheme: dark)';
 
-function resolveTheme(fallback: ThemeMode | 'system' = 'dark'): ThemeMode {
+function isThemePreference(value: string | null): value is ThemePreference {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
+function readPreference(): ThemePreference {
   const stored = localStorage.getItem(STORAGE_KEY);
-  if (stored === 'light' || stored === 'dark') return stored;
-  if (fallback === 'system') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'dark'
-      : 'light';
+  return isThemePreference(stored) ? stored : DEFAULT_THEME;
+}
+
+function resolveTheme(preference: ThemePreference): ThemeMode {
+  if (preference === 'system') {
+    return window.matchMedia(PREFERS_DARK).matches ? 'dark' : 'light';
   }
-  return fallback === 'light' ? 'light' : 'dark';
+  return preference;
 }
 
 function applyTheme(theme: ThemeMode) {
@@ -41,30 +49,38 @@ type ThemeContextValue = {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<ThemeMode>(() =>
-    resolveTheme(DEFAULT_THEME)
-  );
+  const [preference, setPreference] = useState<ThemePreference>(readPreference);
+  const [theme, setTheme] = useState<ThemeMode>(() => resolveTheme(preference));
+
+  // Until the user picks a mode, keep following the OS colour scheme.
+  useEffect(() => {
+    if (preference !== 'system') return;
+    const query = window.matchMedia(PREFERS_DARK);
+    const sync = () => setTheme(query.matches ? 'dark' : 'light');
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, [preference]);
 
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
 
+  const chooseTheme = useCallback((next: ThemeMode) => {
+    // Only persist explicit user choice; untouched users follow config default
+    localStorage.setItem(STORAGE_KEY, next);
+    setPreference(next);
+    setTheme(next);
+  }, []);
+
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
-      setTheme: (next: ThemeMode) => {
-        // Only persist explicit user choice; untouched users follow config default
-        localStorage.setItem(STORAGE_KEY, next);
-        setTheme(next);
-      },
+      setTheme: chooseTheme,
       dark: theme === 'dark',
-      toggle: () => {
-        const next = theme === 'dark' ? 'light' : 'dark';
-        localStorage.setItem(STORAGE_KEY, next);
-        setTheme(next);
-      },
+      toggle: () => chooseTheme(theme === 'dark' ? 'light' : 'dark'),
     }),
-    [theme]
+    [theme, chooseTheme]
   );
 
   return <ThemeContext value={value}>{children}</ThemeContext>;
