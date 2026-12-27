@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { DEFAULT_THEME } from './config';
@@ -24,11 +25,14 @@ function readPreference(): ThemePreference {
   return isThemePreference(stored) ? stored : DEFAULT_THEME;
 }
 
-function resolveTheme(preference: ThemePreference): ThemeMode {
-  if (preference === 'system') {
-    return window.matchMedia(PREFERS_DARK).matches ? 'dark' : 'light';
-  }
-  return preference;
+function getSystemTheme(): ThemeMode {
+  return window.matchMedia(PREFERS_DARK).matches ? 'dark' : 'light';
+}
+
+function subscribeToSystemTheme(onChange: () => void): () => void {
+  const query = window.matchMedia(PREFERS_DARK);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
 }
 
 function applyTheme(theme: ThemeMode) {
@@ -50,17 +54,12 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreference] = useState<ThemePreference>(readPreference);
-  const [theme, setTheme] = useState<ThemeMode>(() => resolveTheme(preference));
-
-  // Until the user picks a mode, keep following the OS colour scheme.
-  useEffect(() => {
-    if (preference !== 'system') return;
-    const query = window.matchMedia(PREFERS_DARK);
-    const sync = () => setTheme(query.matches ? 'dark' : 'light');
-    sync();
-    query.addEventListener('change', sync);
-    return () => query.removeEventListener('change', sync);
-  }, [preference]);
+  // Follow the OS colour scheme until the user picks a mode.
+  const systemTheme = useSyncExternalStore(
+    subscribeToSystemTheme,
+    getSystemTheme
+  );
+  const theme = preference === 'system' ? systemTheme : preference;
 
   useEffect(() => {
     applyTheme(theme);
@@ -70,7 +69,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // Only persist explicit user choice; untouched users follow config default
     localStorage.setItem(STORAGE_KEY, next);
     setPreference(next);
-    setTheme(next);
   }, []);
 
   const value = useMemo<ThemeContextValue>(
