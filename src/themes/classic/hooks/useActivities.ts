@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { Activity } from '../utils/utils';
 import { locationForRun, titleForRun } from '../utils/utils';
-import { getActivityDataWithPolylines } from '@core/hooks/useActivities';
+import { getActivityData } from '@core/hooks/useActivities';
 import { COUNTRY_STANDARDIZATION } from '../static/city';
 
 interface ProcessedActivities {
@@ -86,8 +86,7 @@ const getProcessedActivities = (activityData: Activity[]) => {
 };
 
 const useActivities = () => {
-  // Share the unified split-loaded & hydrated Activity[] cache with Dashboard
-  const activityData = getActivityDataWithPolylines() as unknown as Activity[];
+  const activityData = getActivityData() as unknown as Activity[];
   return useMemo(() => getProcessedActivities(activityData), [activityData]);
 };
 

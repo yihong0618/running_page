@@ -1,5 +1,8 @@
 export type LngLat = [number, number];
 
+// Bounding-box centers for older activities whose routes are still deferred.
+export const historicalCenters = new WeakMap<object, LngLat>();
+
 export interface DecodedRoute {
   coords: LngLat[];
   minLng: number;
@@ -91,6 +94,15 @@ function decodeIntoScratch(str: string): {
   }
 
   return { count, minLng, minLat, maxLng, maxLat };
+}
+
+/**
+ * Compute the same bounding-box center as Classic without retaining route points.
+ * Keep two-point tracks intact for Classic's location-based correction.
+ */
+export function routeCenter(str: string): LngLat | null {
+  const { count, minLng, minLat, maxLng, maxLat } = decodeIntoScratch(str);
+  return count > 2 ? [(minLng + maxLng) / 2, (minLat + maxLat) / 2] : null;
 }
 
 /**

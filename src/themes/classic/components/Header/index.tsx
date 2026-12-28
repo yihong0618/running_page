@@ -58,7 +58,12 @@ const Header = () => {
         <div className="shrink-0">
           <Link to="/" aria-label="Running Page home">
             <picture>
-              <img className="h-16 w-16 rounded-full" alt="logo" src={logo} />
+              <img
+                className="h-16 w-16 rounded-full"
+                alt="logo"
+                fetchPriority="low"
+                src={logo}
+              />
             </picture>
           </Link>
         </div>

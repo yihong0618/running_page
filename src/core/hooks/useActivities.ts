@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Activity, SportFilter } from '../types';
-import { metaUrl, polylinesUrl } from 'virtual:activities-split';
+import { historicalCenters, type LngLat } from '../polyline';
 import {
   filterActivities,
   getActivityIndex,
@@ -15,6 +15,8 @@ interface BinaryMetaHeader {
   s: string[]; // subtypes
   n: string[]; // names
   c: number; // activity count
+  v?: number;
+  deltaIds?: boolean;
 }
 
 const LOCAL_EPOCH_BASE = 946684800; // 2000-01-01 00:00:00 UTC
@@ -71,30 +73,50 @@ export function decodeBinaryMetaBuffer(buffer: ArrayBuffer): Activity[] {
     textDecoder.decode(new Uint8Array(buffer, 4, headerLen))
   ) as BinaryMetaHeader;
 
+  if (header.v !== undefined && header.v !== 2)
+    throw new Error('Unsupported activity metadata');
   const { l, t, s, n, c } = header;
   let off = (4 + headerLen + 7) & ~7;
 
-  const runIds = new Float64Array(buffer, off, c);
-  off += c * 8;
-  const dtOffsets = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const distX10 = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const movingSecs = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const flagsArr = new Uint32Array(buffer, off, c);
-  off += c * 4;
-  const nameIdxs = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const locIdxs = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const elevX10 = new Int32Array(buffer, off, c);
-  off += c * 4;
-  const hrX10 = new Uint16Array(buffer, off, c);
-  off += c * 2;
-  const speedX1000 = new Uint16Array(buffer, off, c);
-  off += c * 2;
-  const streaks = new Uint16Array(buffer, off, c);
+  // Version 2 stores each column as byte planes. Reverse the transform
+  // into one aligned buffer, keeping the original layout for older data.
+  const columns = header.v === 2 ? new ArrayBuffer(buffer.byteLength) : buffer;
+  const source = new Uint8Array(buffer);
+  const target = new Uint8Array(columns);
+  function readColumn<T extends ArrayBufferView>(
+    Type: new (buffer: ArrayBuffer, offset: number, count: number) => T
+  ) {
+    const view = new Type(columns, off, c);
+    if (columns !== buffer && c) {
+      const width = view.byteLength / c;
+      let cursor = off;
+      for (let byte = 0; byte < width; byte++) {
+        for (let i = off + byte; i < off + view.byteLength; i += width) {
+          target[i] = source[cursor++];
+        }
+      }
+    }
+    off += view.byteLength;
+    return view;
+  }
+  const runIds = readColumn(Float64Array);
+  const dtOffsets = readColumn(Int32Array);
+  const distX10 = readColumn(Int32Array);
+  const movingSecs = readColumn(Int32Array);
+  const flagsArr = readColumn(Uint32Array);
+  const nameIdxs = readColumn(Int32Array);
+  const locIdxs = readColumn(Int32Array);
+  const elevX10 = readColumn(Int32Array);
+  const hrX10 = readColumn(Uint16Array);
+  const speedX1000 = readColumn(Uint16Array);
+  const streaks = readColumn(Uint16Array);
+  if (header.v === 2) {
+    for (let i = 1; i < c; i++) {
+      if (header.deltaIds) runIds[i] += runIds[i - 1];
+      dtOffsets[i] += dtOffsets[i - 1];
+      streaks[i] += streaks[i - 1];
+    }
+  }
 
   const out: Activity[] = new Array(c);
   for (let i = 0; i < c; i++) {
@@ -136,29 +158,23 @@ let activityDataCache: Activity[] | null = null;
 let activityDataError: unknown = null;
 let activityDataPromise: Promise<Activity[]> | null = null;
 
-type PolylineStatus = 'loading' | 'ready' | Error;
-let polylineStatus: PolylineStatus = 'loading';
-let polylinesPromise: Promise<Activity[]> | null = null;
-const polylineListeners = new Set<() => void>();
+const dataLink = () =>
+  document.querySelector<HTMLLinkElement>('#activity-data')!;
 
-function setPolylineStatus(status: PolylineStatus) {
-  polylineStatus = status;
-  for (const listener of polylineListeners) listener();
+export function hydrateActivities(buffer: ArrayBuffer) {
+  activityDataCache = decodeBinaryMetaBuffer(buffer);
+  return activityDataCache;
 }
 
 export const loadActivityData = (): Promise<Activity[]> => {
-  activityDataPromise ??= fetch(metaUrl)
+  activityDataPromise ??= fetch(dataLink().href)
     .then((response) => {
       if (!response.ok) {
         throw new Error(`Failed to load activities: ${response.status}`);
       }
       return response.arrayBuffer();
     })
-    .then((buffer) => {
-      const hydrated = decodeBinaryMetaBuffer(buffer);
-      activityDataCache = hydrated;
-      return hydrated;
-    })
+    .then(hydrateActivities)
     .catch((error: unknown) => {
       activityDataError = error;
       throw error;
@@ -167,46 +183,106 @@ export const loadActivityData = (): Promise<Activity[]> => {
   return activityDataPromise;
 };
 
-/**
- * Lazily fetch the separate polylines payload (~1.1MB) and attach summary_polyline
- * onto the existing Activity objects in-place (preserving WeakMap index caches!).
- */
-export const loadActivityPolylines = (): Promise<Activity[]> => {
-  polylinesPromise ??= Promise.all([
-    loadActivityData(),
-    fetch(polylinesUrl).then((response) => {
-      if (!response.ok) {
-        throw new Error(`Failed to load polylines: ${response.status}`);
-      }
-      return response.json() as Promise<string[]>;
-    }),
-  ])
-    .then(([activities, polylines]) => {
-      if (!Array.isArray(polylines) || polylines.length !== activities.length) {
-        throw new Error('Route data does not match activities');
-      }
-      for (let i = 0; i < activities.length; i++) {
-        const poly = polylines[i];
-        activities[i].summary_polyline = poly || null;
-      }
-      setPolylineStatus('ready');
-      return activities;
-    })
-    .catch((error: unknown) => {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      setPolylineStatus(failure);
-      throw failure;
-    });
+type PolylineStatus = 'loading' | 'ready' | Error;
+const polylineListeners = new Set<() => void>();
 
-  return polylinesPromise;
-};
+function routeResource(load: () => Promise<Activity[]>) {
+  let status: PolylineStatus = 'loading';
+  let promise: Promise<Activity[]> | null = null;
+
+  function publish(next: PolylineStatus) {
+    status = next;
+    for (const listener of polylineListeners) listener();
+  }
+
+  return {
+    status: () => status,
+    load() {
+      if (!promise) {
+        const request = load();
+        promise = request;
+        request.then(
+          () => {
+            if (promise === request) publish('ready');
+          },
+          (error: unknown) => {
+            if (promise === request)
+              publish(
+                error instanceof Error ? error : new Error(String(error))
+              );
+          }
+        );
+      }
+      return promise;
+    },
+    reset() {
+      promise = null;
+      publish('loading');
+    },
+  };
+}
+
+async function fetchRoutes<T>(url: string): Promise<T[]> {
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(`Failed to load polylines: ${response.status}`);
+  const data = await response.json();
+  if (!Array.isArray(data)) throw new Error('Invalid route data');
+  return data;
+}
+
+// Both stages hydrate the same objects to preserve the activity index and selections.
+const recentRoutes = routeResource(async () => {
+  const [activities, routes] = await Promise.all([
+    loadActivityData(),
+    fetchRoutes<string | LngLat>(dataLink().dataset.routes!),
+  ]);
+  if (
+    routes.length !== activities.length ||
+    routes.some(
+      (route) =>
+        typeof route !== 'string' &&
+        !(
+          Array.isArray(route) &&
+          route.length === 2 &&
+          route.every(Number.isFinite)
+        )
+    )
+  ) {
+    throw new Error('Route data does not match activities');
+  }
+  routes.forEach((route, i) => {
+    if (typeof route === 'string')
+      activities[i].summary_polyline = route || null;
+    else historicalCenters.set(activities[i], route);
+  });
+  return activities;
+});
+
+const allRoutes = routeResource(async () => {
+  const [activities, history] = await Promise.all([
+    recentRoutes.load(),
+    fetchRoutes<string>(dataLink().dataset.history!),
+  ]);
+  const older = activities.filter((a) => historicalCenters.has(a));
+  if (
+    history.length !== older.length ||
+    history.some((route) => typeof route !== 'string')
+  ) {
+    throw new Error('Route history does not match activities');
+  }
+  older.forEach((activity, i) => {
+    activity.summary_polyline = history[i];
+  });
+  return activities;
+});
+
+export const loadActivityPolylines = allRoutes.load;
 
 export const preloadActivityData = () => {
   // getActivityData throws the cached error when the lazy theme renders.
   void loadActivityData().catch(() => {});
 };
-
-const getPolylineStatus = () => polylineStatus;
 
 const subscribePolylines = (listener: () => void) => {
   polylineListeners.add(listener);
@@ -216,24 +292,22 @@ const subscribePolylines = (listener: () => void) => {
 };
 
 export function retryActivityPolylines() {
-  if (!(polylineStatus instanceof Error)) return;
-  polylinesPromise = null;
-  setPolylineStatus('loading');
+  for (const resource of [recentRoutes, allRoutes]) {
+    if (resource.status() instanceof Error) resource.reset();
+  }
 }
 
-export function useActivityPolylines() {
+export function useActivityPolylines(scope: 'latest' | 'all' = 'all') {
+  const resource = scope === 'latest' ? recentRoutes : allRoutes;
   const status = useSyncExternalStore(
     subscribePolylines,
-    getPolylineStatus,
-    getPolylineStatus
+    resource.status,
+    resource.status
   );
 
   useEffect(() => {
-    if (status === 'loading') {
-      // The store publishes failures to all readers, including Suspense.
-      void loadActivityPolylines().catch(() => {});
-    }
-  }, [status]);
+    if (status === 'loading') void resource.load();
+  }, [status, resource]);
 
   return {
     ready: status === 'ready',
@@ -245,8 +319,8 @@ export const resetActivityData = () => {
   activityDataCache = null;
   activityDataError = null;
   activityDataPromise = null;
-  polylinesPromise = null;
-  setPolylineStatus('loading');
+  recentRoutes.reset();
+  allRoutes.reset();
 };
 
 export const getActivityData = (): Activity[] => {
@@ -256,18 +330,17 @@ export const getActivityData = (): Activity[] => {
 };
 
 /**
- * Suspense helper for views that require polylines immediately (e.g. Classic map theme).
+ * Suspense helper for views that require polylines immediately (e.g. Classic summary).
  */
 export const getActivityDataWithPolylines = (): Activity[] => {
   if (activityDataError) throw activityDataError;
+  const polylineStatus = allRoutes.status();
   if (polylineStatus instanceof Error) throw polylineStatus;
   if (activityDataCache && polylineStatus === 'ready') return activityDataCache;
   throw loadActivityPolylines();
 };
 
-export function useActivities(): Activity[] {
-  return getActivityData();
-}
+export const useActivities = getActivityData;
 
 export function useFilteredActivities(
   activities: Activity[],

@@ -52,6 +52,14 @@ import type { RPGeometry } from '../../static/run_countries';
 import LightsControl from './LightsControl';
 import { getMapThemeFromCurrentTheme, useTheme } from '../../hooks/useTheme';
 
+// Expose geometry helpers through the same lazy boundary as MapLibre.
+export {
+  geoJsonForRuns,
+  getBoundsForGeoData,
+  groupRunsByCityAnchor,
+  overviewClustersForGeoData,
+} from '../../utils/geoUtils';
+
 setWorkerUrl(maplibreWorkerUrl);
 
 const KEEP_WHEN_LIGHTS_OFF = [
@@ -119,7 +127,7 @@ const RunMap = ({
     style: brandMapStyle,
     error: styleError,
     retry,
-  } = useBrandMapStyle(theme === 'dark', styleUrl);
+  } = useBrandMapStyle(theme === 'dark', styleUrl, lights);
   const fallbackMapStyle = useMemo(
     () => fallbackBrandMapStyle(theme === 'dark'),
     [theme]

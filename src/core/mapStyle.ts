@@ -283,7 +283,8 @@ export function loadBrandMapStyle(url: string): Promise<BrandStyleSpec> {
 
 export function useBrandMapStyle(
   dark: boolean,
-  url: string = BASE_STYLE_URLS[dark ? 'dark' : 'light']
+  url: string = BASE_STYLE_URLS[dark ? 'dark' : 'light'],
+  enabled = true
 ) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
@@ -293,6 +294,7 @@ export function useBrandMapStyle(
   } | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     loadBrandMapStyle(url).then(
       (style) => {
@@ -305,7 +307,7 @@ export function useBrandMapStyle(
     return () => {
       active = false;
     };
-  }, [url, attempt]);
+  }, [url, attempt, enabled]);
 
   function retry() {
     stylePromises.delete(url);
@@ -317,7 +319,7 @@ export function useBrandMapStyle(
   return {
     style:
       result?.url === url ? result.style : (resolvedStyles.get(url) ?? null),
-    error: result?.url === url ? result.error : null,
+    error: enabled && result?.url === url ? result.error : null,
     retry,
   };
 }

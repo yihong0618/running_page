@@ -3,7 +3,7 @@ import gcoord from 'gcoord';
 import { WebMercatorViewport } from '@math.gl/web-mercator';
 import type { FeatureCollection, LineString, Point, Feature } from 'geojson';
 import type { GeoJsonProperties } from 'geojson';
-import { decodePolylineWithBBox } from '@core/polyline';
+import { decodePolylineWithBBox, historicalCenters } from '@core/polyline';
 import { MAPBOX_TOKEN as configuredMapboxToken } from '@core/config';
 import type { RPGeometry } from '../static/run_countries';
 import worldGeoJsonUrl from '../static/world.zh.json?url';
@@ -503,7 +503,8 @@ const getCityResolutionContext = (
   for (let i = 0; i < allActivities.length; i++) {
     const r = allActivities[i];
     if (r.subtype === 'indoor' || r.subtype === 'treadmill') continue;
-    const center = getRunGeo(r).center;
+    const center =
+      (!NEED_FIX_MAP && historicalCenters.get(r)) || getRunGeo(r).center;
     const key = resolveExplicitCityKey(
       r.location_country || '',
       districtToCity,

@@ -1,6 +1,8 @@
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Plugin } from 'vite';
+import { isValidPolyline, routeCenter } from '../src/core/polyline.ts';
 import svgoPlugin from '@svgr/plugin-svgo';
 
 // ── 1. Split activities.json into compact meta + lazy polylines ──────────────
@@ -70,11 +72,7 @@ function localDateTimeToOffsetSec(str: string): number {
   );
 }
 
-function buildSplitActivities(activitiesPath: string) {
-  const raw = JSON.parse(
-    fs.readFileSync(activitiesPath, 'utf-8')
-  ) as RawActivity[];
-
+export function buildSplitActivities(raw: RawActivity[]) {
   const locations: string[] = [];
   const locMap = new Map<string, number>();
   const types: string[] = [];
@@ -165,9 +163,26 @@ function buildSplitActivities(activitiesPath: string) {
     streaks[i] = Math.min(65535, Math.max(0, a.streak || 0));
   }
 
+  // Delta encode increasing columns, then group bytes of equal significance.
+  // Gzip/Brotli compress the repeated high bytes across thousands of rows.
+  const deltaIds = runIds.every((id) => Number.isSafeInteger(id) && id >= 0);
+  for (let i = count - 1; i > 0; i--) {
+    if (deltaIds) runIds[i] -= runIds[i - 1];
+    dtOffsets[i] -= dtOffsets[i - 1];
+    streaks[i] -= streaks[i - 1];
+  }
+
   // Binary layout: [uint32 headerLen][UTF-8 JSON header][pad to 8B][aligned TypedArray columns]
   const headerBuf = Buffer.from(
-    JSON.stringify({ l: locations, t: types, s: subtypes, n: names, c: count }),
+    JSON.stringify({
+      l: locations,
+      t: types,
+      s: subtypes,
+      n: names,
+      c: count,
+      v: 2,
+      deltaIds,
+    }),
     'utf-8'
   );
   const dataOffset = (4 + headerBuf.byteLength + 7) & ~7;
@@ -190,11 +205,13 @@ function buildSplitActivities(activitiesPath: string) {
 
   let off = dataOffset;
   const writeCol = (arr: ArrayBufferView) => {
-    metaBin.set(
-      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength),
-      off
-    );
-    off += arr.byteLength;
+    if (!count) return;
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    const width = arr.byteLength / count;
+    for (let byte = 0; byte < width; byte++) {
+      for (let i = byte; i < bytes.length; i += width)
+        metaBin[off++] = bytes[i];
+    }
   };
   writeCol(runIds);
   writeCol(dtOffsets);
@@ -208,27 +225,52 @@ function buildSplitActivities(activitiesPath: string) {
   writeCol(speedX1000);
   writeCol(streaks);
 
+  // The first Classic map needs this year's tracks, lifetime city anchors,
+  // and the last earlier GPS track for activities without a usable route.
+  const latestYear = raw.reduce(
+    (year, a) => Math.max(year, Number(a.start_date_local.slice(0, 4))),
+    0
+  );
+  const previous = raw.reduce((best, a, i) => {
+    if (Number(a.start_date_local.slice(0, 4)) >= latestYear) return best;
+    if (best >= 0 && a.start_date_local <= raw[best].start_date_local)
+      return best;
+    return isValidPolyline(polylines[i]) ? i : best;
+  }, -1);
+  const history: string[] = [];
+  const recent = polylines.map((line, i) => {
+    if (
+      !line ||
+      i === previous ||
+      Number(raw[i].start_date_local.slice(0, 4)) === latestYear
+    )
+      return line;
+    const center = routeCenter(line);
+    if (!center) return line;
+    history.push(line);
+    return center;
+  });
+
   return {
-    metaBin,
-    polylinesJson: JSON.stringify(polylines),
+    'activities-meta.bin': metaBin,
+    'activities-polylines.json': JSON.stringify(recent),
+    'activities-history.json': JSON.stringify(history),
   };
 }
 
 export function activitiesSplitPlugin(rootDir: string): Plugin {
-  const VIRTUAL_ID = 'virtual:activities-split';
-  const RESOLVED_ID = '\0' + VIRTUAL_ID;
   const activitiesPath = path.resolve(rootDir, 'src/static/activities.json');
-
   let isBuild = false;
   let baseUrl = '/';
   let cachedMtime = -1;
-  let cachedPayloads: { metaBin: Uint8Array; polylinesJson: string } | null =
-    null;
+  let cachedPayloads: ReturnType<typeof buildSplitActivities> | null = null;
 
   const getPayloads = () => {
     const stat = fs.statSync(activitiesPath);
     if (!cachedPayloads || stat.mtimeMs !== cachedMtime) {
-      cachedPayloads = buildSplitActivities(activitiesPath);
+      cachedPayloads = buildSplitActivities(
+        JSON.parse(fs.readFileSync(activitiesPath, 'utf-8'))
+      );
       cachedMtime = stat.mtimeMs;
     }
     return cachedPayloads;
@@ -238,60 +280,62 @@ export function activitiesSplitPlugin(rootDir: string): Plugin {
     name: 'activities-split-plugin',
     configResolved(config) {
       isBuild = config.command === 'build';
-      baseUrl = config.base.endsWith('/') ? config.base : `${config.base}/`;
+      baseUrl = config.base;
     },
-    resolveId(id) {
-      if (id === VIRTUAL_ID) return RESOLVED_ID;
-      return null;
-    },
-    load(id) {
-      if (id !== RESOLVED_ID) return null;
-      if (!isBuild) {
-        return [
-          `export const metaUrl = ${JSON.stringify(`${baseUrl}@activities-meta.bin`)};`,
-          `export const polylinesUrl = ${JSON.stringify(`${baseUrl}@activities-polylines.json`)};`,
-        ].join('\n');
+    buildStart() {
+      if (!isBuild) return;
+      this.addWatchFile(activitiesPath);
+      for (const [name, source] of Object.entries(getPayloads())) {
+        this.emitFile({ type: 'asset', name, source });
       }
-      const { metaBin, polylinesJson } = getPayloads();
-      const metaRef = this.emitFile({
-        type: 'asset',
-        name: 'activities-meta.bin',
-        source: metaBin,
-      });
-      const polyRef = this.emitFile({
-        type: 'asset',
-        name: 'activities-polylines.json',
-        source: polylinesJson,
-      });
+    },
+    transformIndexHtml(_, { bundle }) {
+      // Keep rotating data hashes out of the app bundle. A new run should
+      // invalidate only the data and HTML.
+      function url(name: string) {
+        if (!bundle) return baseUrl + '@' + name;
+        const asset = Object.values(bundle).find(
+          (file) => file.type === 'asset' && file.names.includes(name)
+        );
+        if (!asset) throw new Error('Missing activity asset: ' + name);
+        return baseUrl + asset.fileName;
+      }
       return [
-        `export const metaUrl = import.meta.ROLLUP_FILE_URL_${metaRef};`,
-        `export const polylinesUrl = import.meta.ROLLUP_FILE_URL_${polyRef};`,
-      ].join('\n');
+        {
+          tag: 'link',
+          injectTo: 'head-prepend',
+          attrs: {
+            id: 'activity-data',
+            rel: 'preload',
+            as: 'fetch',
+            crossorigin: 'anonymous',
+            href: url('activities-meta.bin'),
+            'data-routes': url('activities-polylines.json'),
+            'data-history': url('activities-history.json'),
+          },
+        },
+      ];
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        const url = req.url?.split('?')[0];
+        const url = req.url?.split('?')[0] ?? '';
+        const name = url.slice(url.startsWith(baseUrl) ? baseUrl.length : 1);
         if (
-          url === `${baseUrl}@activities-meta.bin` ||
-          url === '/@activities-meta.bin'
-        ) {
-          const { metaBin } = getPayloads();
-          res.setHeader('Content-Type', 'application/octet-stream');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.end(metaBin);
-          return;
-        }
-        if (
-          url === `${baseUrl}@activities-polylines.json` ||
-          url === '/@activities-polylines.json'
-        ) {
-          const { polylinesJson } = getPayloads();
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-cache');
-          res.end(polylinesJson);
-          return;
-        }
-        next();
+          name !== '@activities-meta.bin' &&
+          name !== '@activities-polylines.json' &&
+          name !== '@activities-history.json'
+        )
+          return next();
+        const payloads = getPayloads();
+        const data = payloads[name.slice(1) as keyof typeof payloads];
+        res.setHeader(
+          'Content-Type',
+          typeof data === 'string'
+            ? 'application/json; charset=utf-8'
+            : 'application/octet-stream'
+        );
+        res.setHeader('Cache-Control', 'no-cache');
+        res.end(data);
       });
     },
   };

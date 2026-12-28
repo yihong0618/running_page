@@ -18,6 +18,7 @@ function isBuiltinPreset(value: string | null): value is BuiltinThemePreset {
 }
 
 function resolveThemePreset(): string {
+  if (import.meta.env.SSR) return 'classic';
   const fromUrl = new URLSearchParams(window.location.search).get('theme');
   if (isBuiltinPreset(fromUrl)) return fromUrl;
   const stored = localStorage.getItem(STORAGE_KEY);

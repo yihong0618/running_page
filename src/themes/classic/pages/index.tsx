@@ -1,5 +1,7 @@
 import {
   type MouseEvent as ReactMouseEvent,
+  lazy,
+  Suspense,
   useEffect,
   useState,
   useMemo,
@@ -13,15 +15,15 @@ import { Link } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { hasRoute, routeForActivity } from '../../../core/routeFallback';
 import LocationStat from '../components/LocationStat';
-import RunMap from '../components/RunMap';
+import { RouteLoadError } from '@/components/RouteLoadError';
+import { useRunMap } from '../hooks/useRunMap';
 import type { Tour } from '../components/RunMap/tourLayout';
 import RunTable from '../components/RunTable';
-import SVGStat from '../components/SVGStat';
 import YearsStat from '../components/YearsStat';
 import useActivities from '../hooks/useActivities';
 import getSiteMetadata from '@core/hooks/useSiteMetadata';
 import { useInterval } from '@core/hooks/useInterval';
-import { IS_CHINESE } from '../utils/const';
+import { IS_CHINESE, MAP_HEIGHT, NEED_FIX_MAP } from '../utils/const';
 import {
   Activity,
   filterAndSortRuns,
@@ -33,15 +35,18 @@ import {
   titleForShow,
   RunIds,
 } from '../utils/utils';
-import {
-  geoJsonForRuns,
-  getBoundsForGeoData,
-  groupRunsByCityAnchor,
-  overviewClustersForGeoData,
-  type CityClusterGroup,
-  type IViewState,
+import type {
+  CityClusterGroup,
+  IViewState,
+  geoJsonForRuns as buildRoutes,
 } from '../utils/geoUtils';
 import { useTheme } from '../hooks/useTheme';
+
+const SVGStat = lazy(() => import('../components/SVGStat'));
+const emptyRoutes: typeof buildRoutes = () => ({
+  type: 'FeatureCollection',
+  features: [],
+});
 
 const HASH_RUN_CHANGE_EVENT = 'running-page-hash-run-change';
 const ANIMATION_STEPS = 30;
@@ -110,6 +115,17 @@ const Index = () => {
     func: (_run: Activity, _value: string) => boolean;
   }>({ item: thisYear, func: filterYearRuns });
 
+  // Coordinate correction needs every point before it can compute city anchors.
+  const latestOnly =
+    !NEED_FIX_MAP &&
+    currentFilter.func === filterYearRuns &&
+    currentFilter.item === thisYear;
+  const { mapModule, mapError, routeError } = useRunMap(
+    latestOnly ? 'latest' : 'all'
+  );
+  const RunMap = mapModule?.default;
+  const geoJsonForRuns = mapModule?.geoJsonForRuns ?? emptyRoutes;
+
   // Track if we're showing a single run from URL hash
   const singleRunId = useRunHashId();
 
@@ -120,6 +136,7 @@ const Index = () => {
 
   const selectedRunIdRef = useRef<number | null>(null);
   const selectedRunDateRef = useRef<string | null>(null);
+  const pendingGridSelectionRef = useRef<RunIds | null>(null);
 
   // Memoize expensive calculations
   const runs = useMemo(() => {
@@ -131,28 +148,27 @@ const Index = () => {
     );
   }, [activities, currentFilter.item, currentFilter.func]);
 
+  // Polylines are attached in place, so the runs array alone cannot signal readiness.
   const geoData = useMemo(() => {
     return geoJsonForRuns(runs, theme === 'dark');
-  }, [runs, theme]);
+  }, [geoJsonForRuns, runs, theme]);
   const overviewClusters = useMemo(
-    () => overviewClustersForGeoData(geoData),
-    [geoData]
+    () => mapModule?.overviewClustersForGeoData(geoData),
+    [mapModule, geoData]
   );
 
   // Bounds depend only on geometry (runs), not route colors / theme
   const bounds = useMemo(() => {
-    return getBoundsForGeoData(geoJsonForRuns(runs));
-  }, [runs]);
+    return mapModule?.getBoundsForGeoData(mapModule.geoJsonForRuns(runs)) ?? {};
+  }, [mapModule, runs]);
 
-  const [viewState, setViewState] = useState<IViewState>(() => ({
-    ...bounds,
-  }));
+  const [viewState, setViewState] = useState<IViewState | null>(null);
 
   // Add state for animated geoData to handle the animation effect
   const [animatedGeoData, setAnimatedGeoData] = useState(geoData);
   const geoDataRef = useRef(geoData);
   const darkRef = useRef(theme === 'dark');
-  const displayedRunsRef = useRef<Activity[]>(runs);
+  const displayedRunsRef = useRef<Activity[]>([]);
   // Precompute the feature list for the current animation so each tick slices cleanly
   const animationFeaturesRef = useRef<typeof geoData.features>([]);
   useEffect(() => {
@@ -187,32 +203,35 @@ const Index = () => {
   );
 
   // Helper function to start animation
-  const startAnimation = useCallback((runsToAnimate: Activity[]) => {
-    displayedRunsRef.current = runsToAnimate;
-    if (runsToAnimate.length === 0) {
-      setIsAnimating(false);
-      setAnimationRuns([]);
-      animationFeaturesRef.current = [];
-      setCurrentAnimationIndex(0);
-      setAnimatedGeoData(geoDataRef.current);
-      return;
-    }
+  const startAnimation = useCallback(
+    (runsToAnimate: Activity[]) => {
+      displayedRunsRef.current = runsToAnimate;
+      if (runsToAnimate.length === 0) {
+        setIsAnimating(false);
+        setAnimationRuns([]);
+        animationFeaturesRef.current = [];
+        setCurrentAnimationIndex(0);
+        setAnimatedGeoData(geoDataRef.current);
+        return;
+      }
 
-    const fullGeo = geoJsonForRuns(runsToAnimate, darkRef.current);
-    animationFeaturesRef.current = fullGeo.features;
-    const totalFeatures = fullGeo.features.length;
-    const sliceNum = Math.min(
-      sliceSizeFor(runsToAnimate.length),
-      runsToAnimate.length
-    );
-    setAnimationRuns(runsToAnimate);
-    setCurrentAnimationIndex(sliceNum);
-    setAnimatedGeoData({
-      type: 'FeatureCollection',
-      features: fullGeo.features.slice(0, Math.min(sliceNum, totalFeatures)),
-    });
-    setIsAnimating(true);
-  }, []);
+      const fullGeo = geoJsonForRuns(runsToAnimate, darkRef.current);
+      animationFeaturesRef.current = fullGeo.features;
+      const totalFeatures = fullGeo.features.length;
+      const sliceNum = Math.min(
+        sliceSizeFor(runsToAnimate.length),
+        runsToAnimate.length
+      );
+      setAnimationRuns(runsToAnimate);
+      setCurrentAnimationIndex(sliceNum);
+      setAnimatedGeoData({
+        type: 'FeatureCollection',
+        features: fullGeo.features.slice(0, Math.min(sliceNum, totalFeatures)),
+      });
+      setIsAnimating(true);
+    },
+    [geoJsonForRuns]
+  );
 
   const isTotal = currentFilter.item === 'Total';
   const showTour = useCallback(
@@ -223,7 +242,7 @@ const Index = () => {
       setTour({ stops, selectedIndex: null, play, isTotal });
       setAnimatedGeoData(geoJsonForRuns(tracks, darkRef.current));
     },
-    [isTotal]
+    [isTotal, geoJsonForRuns]
   );
 
   const handleSelectTourStop = useCallback(
@@ -246,7 +265,7 @@ const Index = () => {
         setAnimationTrigger((prev) => prev + 1);
       }
     },
-    [tour]
+    [tour, geoJsonForRuns]
   );
 
   const handleBackToTourOverview = useCallback(() => {
@@ -271,6 +290,7 @@ const Index = () => {
       setTitle(`${item} ${name} Running Heatmap`);
       selectedRunIdRef.current = null;
       selectedRunDateRef.current = null;
+      pendingGridSelectionRef.current = null;
       setTour(null);
       // Reset single run state when changing filters
       clearRunHash();
@@ -339,6 +359,13 @@ const Index = () => {
         }
       }
 
+      if (!mapModule) {
+        // Table selections are replayed by the hash effect. Grid clicks have no hash.
+        if (!updateHash) pendingGridSelectionRef.current = runIds;
+        scrollToMap();
+        return;
+      }
+
       // Create geoData for selected runs and calculate new bounds
       const displayRun =
         selectedRuns.length === 1
@@ -355,7 +382,7 @@ const Index = () => {
           : selectedRuns;
       displayedRunsRef.current = displayList;
       const selectedGeoData = geoJsonForRuns(displayList, darkRef.current);
-      const selectedBounds = getBoundsForGeoData(selectedGeoData);
+      const selectedBounds = mapModule.getBoundsForGeoData(selectedGeoData);
 
       // Stop any existing animation
       setIsAnimating(false);
@@ -386,7 +413,7 @@ const Index = () => {
       }
       scrollToMap();
     },
-    [runs, activities]
+    [runs, activities, mapModule, geoJsonForRuns]
   );
 
   // Auto locate activity when singleRunId is set and activities are loaded
@@ -413,7 +440,7 @@ const Index = () => {
   }, [singleRunId, activities, year]);
 
   useEffect(() => {
-    if (singleRunId !== null && runs.length > 0) {
+    if (RunMap && singleRunId !== null && runs.length > 0) {
       const frameId = requestAnimationFrame(() => {
         const runExistsInCurrentRuns = runs.some(
           (run) => run.run_id === singleRunId
@@ -424,14 +451,19 @@ const Index = () => {
       });
       return () => cancelAnimationFrame(frameId);
     }
-  }, [runs, singleRunId, locateActivity]);
+  }, [RunMap, runs, singleRunId, locateActivity]);
 
   // A multi-city tour frames its own overview. Applying the runs' bounds
   // first would jump the camera just before the flight starts.
   useEffect(() => {
-    if (singleRunId !== null) return;
+    if (!mapModule || singleRunId !== null) return;
     const frameId = requestAnimationFrame(() => {
-      const clusters = groupRunsByCityAnchor(runs, activities);
+      if (pendingGridSelectionRef.current) {
+        locateActivity(pendingGridSelectionRef.current, false);
+        pendingGridSelectionRef.current = null;
+        return;
+      }
+      const clusters = mapModule.groupRunsByCityAnchor(runs, activities);
       if (clusters.length >= 2) {
         if (isTotal) {
           clusters.sort((a, b) => a.firstVisit.localeCompare(b.firstVisit));
@@ -457,6 +489,9 @@ const Index = () => {
     });
     return () => cancelAnimationFrame(frameId);
   }, [
+    mapModule,
+    geoJsonForRuns,
+    locateActivity,
     runs,
     activities,
     bounds,
@@ -479,7 +514,7 @@ const Index = () => {
       );
     });
     return () => cancelAnimationFrame(frameId);
-  }, [theme]);
+  }, [theme, geoJsonForRuns]);
 
   const locateFromSvgElement = useCallback(
     (target: Element | null) => {
@@ -541,7 +576,10 @@ const Index = () => {
         <h1 className="my-12 mt-6 text-5xl font-extrabold italic">
           <Link to="/">{siteTitle}</Link>
         </h1>
-        {(viewState.zoom ?? 0) <= 3 && IS_CHINESE && !tour ? (
+        {RunMap &&
+        (viewState?.zoom ?? bounds.zoom ?? 0) <= 3 &&
+        IS_CHINESE &&
+        !tour ? (
           <LocationStat
             changeYear={changeYear}
             changeCity={changeCity}
@@ -559,23 +597,51 @@ const Index = () => {
               : `This activity has no usable GPS route. Showing the most recent earlier mapped activity: ${fallbackActivity.name} (${fallbackActivity.start_date_local}).`}
           </p>
         )}
-        <RunMap
-          title={title}
-          viewState={viewState}
-          geoData={animatedGeoData}
-          overviewClusters={overviewClusters}
-          tour={tour}
-          onSelectTourStop={handleSelectTourStop}
-          onBackToTourOverview={handleBackToTourOverview}
-          setViewState={setViewState}
-          changeYear={changeYear}
-          thisYear={
-            currentFilter.func === filterYearRuns ? currentFilter.item : ''
-          }
-          animationTrigger={animationTrigger}
-        />
+        {RunMap ? (
+          <RunMap
+            title={title}
+            viewState={viewState ?? bounds}
+            geoData={animatedGeoData}
+            overviewClusters={overviewClusters}
+            tour={tour}
+            onSelectTourStop={handleSelectTourStop}
+            onBackToTourOverview={handleBackToTourOverview}
+            setViewState={setViewState}
+            changeYear={changeYear}
+            thisYear={
+              currentFilter.func === filterYearRuns ? currentFilter.item : ''
+            }
+            animationTrigger={animationTrigger}
+          />
+        ) : (
+          <div
+            className="flex items-center justify-center text-sm"
+            style={{ height: MAP_HEIGHT }}
+          >
+            {mapError ? (
+              <p role="alert">
+                {IS_CHINESE ? '地图加载失败' : 'Failed to load map'}
+                <button
+                  type="button"
+                  className="ml-2 cursor-pointer underline"
+                  onClick={() => window.location.reload()}
+                >
+                  {IS_CHINESE ? '刷新页面' : 'Reload page'}
+                </button>
+              </p>
+            ) : routeError ? (
+              <RouteLoadError />
+            ) : (
+              <p role="status">
+                {IS_CHINESE ? '正在加载地图…' : 'Loading map…'}
+              </p>
+            )}
+          </div>
+        )}
         {year === 'Total' ? (
-          <SVGStat onGridClick={handleSvgGridClick} />
+          <Suspense fallback={null}>
+            <SVGStat onGridClick={handleSvgGridClick} />
+          </Suspense>
         ) : (
           <>
             {currentFilter.func !== filterYearRuns && (

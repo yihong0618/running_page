@@ -1,3 +1,4 @@
+import { previewPlugin } from './plugins/previewPlugin.ts';
 import process from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,6 +42,7 @@ export default defineConfig({
       },
     },
     activitiesSplitPlugin(ROOT_DIR),
+    previewPlugin(),
     chinaMapPathsPlugin(ROOT_DIR),
     inlineSvgPlugin(),
     react(),
@@ -61,6 +63,20 @@ export default defineConfig({
     },
   },
   build: {
+    // Keep the heavy libraries reusable when activity data or SVGs change.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react',
+              test: /node_modules\/(react|react-dom|scheduler)\//,
+            },
+            { name: 'maplibre', test: /node_modules\/maplibre-gl\// },
+          ],
+        },
+      },
+    },
     manifest: true,
     modulePreload: true,
     outDir: './dist',

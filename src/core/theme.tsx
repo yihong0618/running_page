@@ -13,6 +13,7 @@ export type ThemeMode = 'light' | 'dark';
 const STORAGE_KEY = 'theme';
 
 function resolveTheme(fallback: ThemeMode | 'system' = 'dark'): ThemeMode {
+  if (import.meta.env.SSR) return 'dark';
   const stored = localStorage.getItem(STORAGE_KEY);
   if (stored === 'light' || stored === 'dark') return stored;
   if (fallback === 'system') {

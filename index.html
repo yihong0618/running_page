@@ -41,6 +41,9 @@
       })();
     </script>
     <style>
+      #initial-stats {
+        visibility: hidden;
+      }
       :root {
         --boot-bg: #171717;
       }
@@ -63,6 +66,52 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- classic-preview -->
+    <script>
+      (function (themes) {
+        if (!themes) return;
+        const requested = new URLSearchParams(location.search).get('theme');
+        let saved;
+        try {
+          saved = localStorage.getItem('theme-preset');
+        } catch {}
+        const preset =
+          requested === 'classic' || requested === 'dashboard'
+            ? requested
+            : saved || '__DEFAULT_PRESET__';
+        const assets = themes[preset];
+        if (!assets?.scripts) return;
+        const root = document.getElementById('root');
+        const preview = document.getElementById('classic-preview');
+        const home = location.pathname === '%BASE_URL%' && !location.hash;
+        if (preset === 'classic' && home && preview) {
+          const stats = document.createElement('div');
+          stats.id = 'initial-stats';
+          stats.className = 'classic-theme';
+          stats.dataset.theme = document.documentElement.dataset.theme;
+          stats.inert = true;
+          stats.append(preview.content);
+          root.append(stats);
+        }
+        preview?.remove();
+        for (const href of assets.styles) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.crossOrigin = '';
+          link.href = href;
+          link.fetchPriority = 'high';
+          link.onerror = () => link.remove();
+          document.head.append(link);
+        }
+        for (const href of assets.scripts) {
+          const link = document.createElement('link');
+          link.rel = 'modulepreload';
+          link.crossOrigin = '';
+          link.href = href;
+          document.head.append(link);
+        }
+      })(/* theme-assets */ null);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
