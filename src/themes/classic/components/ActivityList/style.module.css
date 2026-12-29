@@ -1,0 +1,335 @@
+.activityList {
+  padding: 20px 20px 0 20px;
+  background-color: var(--color-background);
+  color: var(--color-primary);
+}
+
+/* Default scrollbar color variables for this component. You can override these in a higher-level CSS or :root. */
+:root {
+  --color-scrollbar-thumb: var(--color-primary, rgba(0, 0, 0, 0.4));
+  --color-scrollbar-thumb-hover: var(--color-primary, rgba(0, 0, 0, 0.6));
+}
+
+/* rc-virtual-list renders its scrollbar elements with classnames we can target globally. */
+:global(.rc-virtual-list-scrollbar) {
+  background: transparent;
+}
+
+:global(.rc-virtual-list-scrollbar-thumb) {
+  background: var(--color-scrollbar-thumb) !important;
+  border-radius: 4px;
+}
+
+:global(.rc-virtual-list-scrollbar-thumb:hover) {
+  background: var(--color-scrollbar-thumb-hover) !important;
+}
+
+.filterContainer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 20px;
+  overflow: visible;
+}
+
+.smallHomeButton,
+.filterControl,
+.selectWrap {
+  height: 40px;
+  border: 1px solid var(--color-primary);
+  border-radius: 5px;
+  background-color: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.2;
+  cursor: pointer;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.smallHomeButton {
+  padding: 0 16px;
+}
+
+.filterControl {
+  padding: 0 16px;
+}
+
+.iconControl {
+  width: 40px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.selectWrap {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+}
+
+.filterSelect {
+  appearance: none;
+  field-sizing: content;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  height: 100%;
+  width: auto;
+  margin: 0;
+  padding: 0 26px 0 12px;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+}
+
+.filterSelect option {
+  color: var(--color-run-table-thead);
+  background-color: var(--color-background);
+}
+
+.chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+.smallHomeButton:hover,
+.filterControl:hover,
+.selectWrap:hover {
+  background-color: var(--color-primary);
+  color: var(--color-background);
+}
+
+.smallHomeButton:focus-visible,
+.filterControl:focus-visible,
+.selectWrap:focus-within {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--color-background),
+    0 0 0 4px var(--color-primary);
+}
+
+.summaryContainer {
+  /* display: grid;
+  justify-content: center;
+  grid-template-columns: repeat(auto-fit, minmax(280px, auto));
+  gap: 20px; */
+  /* position: relative; */
+  width: 100%;
+  height: 100%;
+  /* overflow: auto;
+  will-change: transform; */
+}
+
+.activityCard {
+  background-color: var(--color-run-row-hover-background);
+  border: 1px solid var(--color-activity-card);
+  border-radius: 8px;
+  padding: 16px;
+  width: 280px;
+  box-shadow: 0 4px 8px var(--color-run-row-hover-background);
+  transition: transform 0.2s;
+  position: relative;
+}
+
+.activityCard:hover {
+  transform: translateY(-5px);
+}
+
+/* Flip card styles */
+.activityCardFlippable {
+  perspective: 1000px;
+  padding: 0;
+  /* Remove padding for flippable cards */
+}
+
+.activityCardFlippable:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+
+.cardBackHeader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 14px 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.cardInner {
+  position: relative;
+  width: 100%;
+  transition: transform 0.6s;
+  transform-style: preserve-3d;
+}
+
+.cardInner.flipped {
+  transform: rotateY(180deg);
+}
+
+.cardFront,
+.cardBack {
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  border-radius: 8px;
+  padding: 16px;
+  box-sizing: border-box;
+  background-color: var(--color-run-row-hover-background);
+}
+
+.cardBack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotateY(180deg);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.routeContainer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 8px 14px 14px;
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.activityName {
+  font-size: 1.5em;
+  margin-bottom: 10px;
+  color: var(--color-primary);
+}
+
+.activityDetails p {
+  margin: 8px 0;
+  color: var(--color-run-table-thead);
+}
+
+.activityDetails strong {
+  color: var(--color-primary);
+}
+
+.chart {
+  height: 250px;
+  width: 100%;
+  background-color: var(--color-activity-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.lifeContainer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.yearSelector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 20px;
+  padding: 10px;
+}
+
+.yearButton {
+  padding: 8px 16px;
+  background-color: transparent;
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.lifeHint {
+  margin: 0 0 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-run-date);
+  opacity: 0.8;
+}
+
+.yearButton:hover {
+  background-color: var(--color-primary);
+  color: var(--color-background);
+}
+
+.yearButtonActive {
+  background-color: var(--color-primary);
+  color: var(--color-background);
+}
+
+.yearSummarySvg {
+  max-width: 100%;
+  height: auto;
+  max-height: 80vh;
+}
+
+/* Inner wrapper to center the virtual list rows and constrain width */
+.summaryInner {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
+
+/* Prevent content from sitting flush against the custom scrollbar. The inner wrapper (direct child) gets right padding. */
+.summaryInner > div {
+  padding-right: 16px;
+  box-sizing: content-box;
+}
+
+/* Row container used by VirtualList rows */
+.rowContainer {
+  display: flex;
+  padding: 10px 0;
+  justify-content: flex-start;
+  padding-right: 12px;
+  box-sizing: border-box;
+}
+
+/* rc-virtual-list view and body panes: ensure there's a little inner spacing so content doesn't overlap scrollbar */
+:global(.rc-virtual-list-holder-inner),
+:global(.rc-virtual-list-holder) {
+  padding-right: 4px;
+}
+
+.lifeContainer > svg,
+.lifeContainer :global(svg) {
+  max-width: 100%;
+  height: auto;
+}

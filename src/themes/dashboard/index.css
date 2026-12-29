@@ -1,0 +1,174 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-bg: #f5f5f5;
+  --color-card: #ffffff;
+  --color-border: #d4d4d4;
+  --color-text: #1f2328;
+  --color-muted: #626262;
+  --color-run: #f97316;
+  --color-on-accent: #ffffff;
+  --color-all: #0c4a6e;
+  --color-accent: var(--color-all);
+}
+
+.dark {
+  --color-all: #ceff00;
+  --color-on-accent: #171717;
+  --color-bg: #171717;
+  --color-card: #202020;
+  --color-border: #383838;
+  --color-text: #ededed;
+  --color-muted: #a3a3a3;
+}
+
+[data-filter='all'] {
+  --color-accent: var(--color-all);
+}
+[data-filter='Run'] {
+  --color-accent: #f97316;
+  --color-on-accent: #171717;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Keep dashboard controls usable without changing the classic theme. */
+.dashboard button {
+  cursor: pointer;
+}
+.dashboard button:disabled {
+  cursor: default;
+}
+.dashboard button:not(.heatmap-day):not(.calendar-day):not(.track-thumb) {
+  min-height: 32px;
+}
+.dashboard button:focus-visible,
+.dashboard [tabindex]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.dashboard .track-thumb:focus-visible {
+  /* .track-cell uses content-visibility (paint containment), so draw inside,
+     leaving a 1px gap inside the 2px inset selection ring. */
+  outline-offset: -5px;
+}
+.dashboard svg .province-path:focus {
+  /* Outlines on SVG shapes render as a clipped bounding box; highlight the shape. */
+  outline: none;
+}
+.dashboard svg .province-path:focus-visible {
+  stroke: var(--color-text);
+  stroke-width: 1;
+}
+.dashboard
+  svg
+  .province-path[data-visited='true']:not([data-selected='true']):hover {
+  fill: color-mix(in srgb, var(--color-accent) 80%, transparent);
+}
+@keyframes heatmapFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes heatmapExpandDown {
+  from {
+    opacity: 0;
+    transform: scaleY(0.92) translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1) translateY(0);
+  }
+}
+.dashboard .heatmap-all-years {
+  transform-origin: top center;
+  animation: heatmapExpandDown 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.dashboard .heatmap-year-row {
+  animation: heatmapFadeSlideIn 0.32s ease-out both;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
+}
+.dashboard .exporting .heatmap-year-row {
+  content-visibility: visible;
+}
+.dashboard .heatmap-day {
+  width: var(--hm-cell, 12px);
+  height: var(--hm-cell, 12px);
+}
+.dashboard th,
+.dashboard td {
+  padding-right: 12px;
+}
+.dashboard button {
+  touch-action: manipulation;
+}
+.dashboard header button {
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard *,
+  .dashboard *::before,
+  .dashboard *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.dashboard .exporting *,
+.dashboard .exporting *::before,
+.dashboard .exporting *::after {
+  animation: none !important;
+  transition: none !important;
+}
+.dashboard .exporting .track-thumb svg {
+  opacity: 1;
+}
+
+.dashboard .exporting button {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.dashboard .heatmap-card,
+.dashboard .activity-log-card {
+  container-type: inline-size;
+}
+.heatmap-scroll-hint,
+.table-scroll-hint {
+  display: none;
+}
+@container (max-width: 840px) {
+  .heatmap-scroll-hint {
+    display: block;
+  }
+}
+@container (max-width: 640px) {
+  .table-scroll-hint {
+    display: block;
+  }
+}
+.dashboard button:not(.heatmap-day):not(.calendar-day):not(.track-thumb) {
+  min-width: 32px;
+}
+
+/* Skip offscreen SVG paint/layout, but include every route in image exports. */
+.dashboard .track-cell {
+  content-visibility: auto;
+  contain-intrinsic-size: 80px 80px;
+}
+.dashboard .exporting .track-cell {
+  content-visibility: visible;
+}

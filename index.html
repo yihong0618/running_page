@@ -1,13 +1,117 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/images/favicon.png" />
+    <script>
+      (function () {
+        const basePath = '%BASE_URL%';
+        const redirect = sessionStorage.getItem('redirect');
+        if (redirect) {
+          sessionStorage.removeItem('redirect');
+          if (
+            redirect !== basePath + '/' &&
+            redirect !== basePath + '/index.html'
+          ) {
+            window.history.pushState(null, '', redirect);
+          }
+        }
+
+        // Apply theme before first paint (mirrors src/core/theme.tsx).
+        try {
+          var theme = localStorage.getItem('theme');
+          if (theme !== 'light' && theme !== 'dark') {
+            var configTheme = '__DEFAULT_THEME__';
+            if (configTheme === 'system') {
+              theme = window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+            } else {
+              theme = configTheme === 'light' ? 'light' : 'dark';
+            }
+          }
+          var root = document.documentElement;
+          root.classList.remove('light', 'dark');
+          root.classList.add(theme);
+          root.setAttribute('data-theme', theme);
+          root.style.colorScheme = theme;
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
+    <style>
+      #initial-stats {
+        visibility: hidden;
+      }
+      :root {
+        --boot-bg: #171717;
+      }
+      html.light,
+      html[data-theme='light'] {
+        --boot-bg: #f5f5f5;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--boot-bg);
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+    </style>
+    <link rel="icon" type="image/png" href="%BASE_URL%images/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Running Page</title>
   </head>
   <body>
     <div id="root"></div>
+    <!-- classic-preview -->
+    <script>
+      (function (themes) {
+        if (!themes) return;
+        const requested = new URLSearchParams(location.search).get('theme');
+        let saved;
+        try {
+          saved = localStorage.getItem('theme-preset');
+        } catch {}
+        const preset =
+          requested === 'classic' || requested === 'dashboard'
+            ? requested
+            : saved || '__DEFAULT_PRESET__';
+        const assets = themes[preset];
+        if (!assets?.scripts) return;
+        const root = document.getElementById('root');
+        const preview = document.getElementById('classic-preview');
+        const home = location.pathname === '%BASE_URL%' && !location.hash;
+        if (preset === 'classic' && home && preview) {
+          const stats = document.createElement('div');
+          stats.id = 'initial-stats';
+          stats.className = 'classic-theme';
+          stats.dataset.theme = document.documentElement.dataset.theme;
+          stats.inert = true;
+          stats.append(preview.content);
+          root.append(stats);
+        }
+        preview?.remove();
+        for (const href of assets.styles) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.crossOrigin = '';
+          link.href = href;
+          link.fetchPriority = 'high';
+          link.onerror = () => link.remove();
+          document.head.append(link);
+        }
+        for (const href of assets.scripts) {
+          const link = document.createElement('link');
+          link.rel = 'modulepreload';
+          link.crossOrigin = '';
+          link.href = href;
+          document.head.append(link);
+        }
+      })(/* theme-assets */ null);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

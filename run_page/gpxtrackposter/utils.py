@@ -1,4 +1,5 @@
 """Assorted utility methods for use in creating posters."""
+
 # Copyright 2016-2019 Florian Pigorsch & Contributors. All rights reserved.
 #
 # Use of this source code is governed by a MIT-style
@@ -6,8 +7,8 @@
 
 import locale
 import math
+import os
 from datetime import datetime
-from typing import List, Optional, Tuple
 
 import colour
 import pytz
@@ -17,13 +18,13 @@ try:
     from tzfpy import get_tz
 
     tf = None
-except:
+except ImportError:
+    # tzfpy is not available, fallback to timezonefinder
     from timezonefinder import TimezoneFinder
 
     tf = TimezoneFinder()
 
 
-from .value_range import ValueRange
 from .xy import XY
 
 
@@ -41,8 +42,8 @@ def lat2y(lat_deg: float) -> float:
 
 
 def project(
-    bbox: s2.LatLngRect, size: XY, offset: XY, latlnglines: List[List[s2.LatLng]]
-) -> List[List[Tuple[float, float]]]:
+    bbox: s2.LatLngRect, size: XY, offset: XY, latlnglines: list[list[s2.LatLng]]
+) -> list[list[tuple[float, float]]]:
     min_x = lng2x(bbox.lng_lo().degrees)
     d_x = lng2x(bbox.lng_hi().degrees) - min_x
     while d_x >= 2:
@@ -76,19 +77,9 @@ def project(
     return lines
 
 
-def compute_bounds_xy(lines: List[List[XY]]) -> Tuple[ValueRange, ValueRange]:
-    range_x = ValueRange()
-    range_y = ValueRange()
-    for line in lines:
-        for xy in line:
-            range_x.extend(xy.x)
-            range_y.extend(xy.y)
-    return range_x, range_y
-
-
 def compute_grid(
     count: int, dimensions: XY
-) -> Tuple[Optional[float], Optional[Tuple[int, int]]]:
+) -> tuple[float | None, tuple[int, int] | None]:
     # this is somehow suboptimal O(count^2). I guess it's possible in O(count)
     min_waste = -1.0
     best_size = None
@@ -128,17 +119,52 @@ def format_float(f):
     return locale.format_string("%.1f", f)
 
 
+def default_timezone() -> str:
+    """Timezone used when a track has no GPS point to look one up from.
+
+    Configure with RUNNING_PAGE_TIMEZONE (e.g. "America/Los_Angeles"), falling
+    back to TZ and finally to Asia/Shanghai for backwards compatibility.
+    """
+    for name in (os.getenv("RUNNING_PAGE_TIMEZONE"), os.getenv("TZ")):
+        if not name:
+            continue
+        try:
+            pytz.timezone(name)
+        except pytz.UnknownTimeZoneError:
+            print(f"unknown timezone: {name}, ignoring")
+            continue
+        return name
+    return "Asia/Shanghai"
+
+
 def parse_datetime_to_local(start_time, end_time, point):
-    # just parse the start time, because start/end maybe different
-    offset = start_time.utcoffset()
-    if offset:
-        return start_time + offset, end_time + offset
-    lat, lng = point
-    try:
-        timezone = get_tz(lng=lng, lat=lat)
-    except:
-        # just a little trick when tzfpy support windows will delete this
+    if not point:
+        # No GPS point (e.g. treadmill run): use the configured default zone
+        # instead of assuming Asia/Shanghai.
+        timezone = default_timezone()
+    else:
+        # just parse the start time, because start/end maybe different
+        offset = start_time.utcoffset()
+        if offset:
+            return start_time + offset, end_time + offset
         lat, lng = point
-        timezone = tf.timezone_at(lng=lng, lat=lat)
+        try:
+            timezone = get_tz(lng=lng, lat=lat)
+        except Exception as e:  # noqa: BLE001
+            # just a little trick when tzfpy support windows will delete this
+            print(f"tzfpy error: {e} fallback to timezonefinder")
+            lat, lng = point
+            timezone = tf.timezone_at(lng=lng, lat=lat) or default_timezone()
     tc_offset = datetime.now(pytz.timezone(timezone)).utcoffset()
     return start_time + tc_offset, end_time + tc_offset
+
+
+def get_normalized_sport_type(sport_type):
+    if sport_type == "Run":
+        return "running"
+    elif sport_type == "Walk":
+        return "walking"
+    elif sport_type == "Ride":
+        return "cycling"
+    else:
+        return sport_type

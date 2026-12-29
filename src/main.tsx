@@ -1,23 +1,25 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { createBrowserRouter, RouterProvider } from 'react-router-dom';
-import { HelmetProvider } from 'react-helmet-async';
-import Index from './pages';
-import NotFound from './pages/404';
-import '@/styles/index.scss';
+import {
+  loadActivityData,
+  preloadActivityData,
+} from './core/hooks/useActivities';
+import App, { prepareClassic } from './App';
 
-const routes = createBrowserRouter(
-  [
-    { path: '/', element: <Index /> },
-    { path: '*', element: <NotFound /> },
-  ],
-  { basename: import.meta.env.BASE_URL }
-);
+async function start() {
+  const root = document.getElementById('root')!;
+  if (root.querySelector('#initial-stats')) {
+    // Leave the readable overview in place until React can commit the page.
+    // On failure the normal Suspense/error boundary handles retry.
+    await Promise.all([prepareClassic(), loadActivityData()]).catch(() => {});
+  } else {
+    preloadActivityData();
+  }
+  ReactDOM.createRoot(root).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+}
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <HelmetProvider>
-      <RouterProvider router={routes} />
-    </HelmetProvider>
-  </React.StrictMode>
-);
+void start();
