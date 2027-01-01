@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 from pathlib import Path
 
+from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -16,6 +18,7 @@ from .braille import RouteIndex
 from .canvas import Canvas, Surface, clean, truncate, width_of
 from .data import Activity, aggregate_activities, find_data_file, load_activities
 from .model import History, Summary
+from .poster import save_poster
 from .stats import StatsView
 from .views import (
     SORTS,
@@ -23,49 +26,62 @@ from .views import (
     DetailPanel,
     Gallery,
     RouteMap,
+    RoutePoster,
     SummaryStrip,
     sort_activities,
 )
 
-VIEWS = [("list", "Activities"), ("stats", "Stats"), ("tracks", "Tracks")]
+VIEWS = [
+    ("list", "Activities"),
+    ("stats", "Stats"),
+    ("tracks", "Tracks"),
+    ("poster", "Poster"),
+]
+
+GRID_HINTS = [
+    ("↑↓←→", "move"),
+    ("enter", "open"),
+    ("[ ]", "year"),
+    ("t", "type"),
+    ("s", "sort"),
+]
 
 HINTS = {
     "list": [
         ("↑↓", "move"),
         ("←→", "year"),
-        ("a", "all"),
-        ("t", "type"),
-        ("s", "sort"),
         ("f", "map"),
+        ("s", "sort"),
+        ("t", "type"),
+        ("space", "replay"),
+    ],
+    "map": [
+        ("esc", "back"),
+        ("m", "map view"),
+        ("↑↓", "activity"),
         ("space", "replay"),
     ],
     "stats": [
         ("↑↓", "scroll"),
         ("←→", "year"),
-        ("a", "all"),
         ("t", "type"),
-        ("r", "refresh"),
+        ("a", "all years"),
     ],
-    "tracks": [
-        ("↑↓←→", "move"),
-        ("enter", "open"),
-        ("[ ]", "year"),
-        ("a", "all"),
-        ("t", "type"),
-        ("s", "sort"),
-    ],
+    "tracks": GRID_HINTS,
+    "poster": [("e", "save SVG"), *GRID_HINTS],
 }
 
 HELP = [
     (
         "Navigate",
         [
-            ("1 2 3", "Switch view"),
+            ("1 2 3 4", "Switch view"),
             ("Tab", "Next view"),
             ("↑ ↓  j k", "Move or scroll"),
             ("n p", "Next / previous activity"),
             ("PgUp PgDn", "Page up / down"),
             ("g G", "Jump to start / end"),
+            ("e", "Save SVG in Poster view"),
         ],
     ),
     (
@@ -82,6 +98,7 @@ HELP = [
         "Explore",
         [
             ("f", "Expand the route map"),
+            ("m", "Cycle expanded map views"),
             ("Space", "Replay the route"),
             ("Enter", "Open track / expand map"),
             ("r", "Reload data"),
@@ -97,70 +114,33 @@ class TopBar(Surface):
         y = c.h // 2
         x = 0
         if c.w >= 96:
-            x = (
-                c.spans(
-                    x,
-                    y,
-                    ("◆ ", T.ACCENT, True),
-                    ("running", T.BRIGHT, True),
-                    ("_page", T.ACCENT, True),
-                )
-                + 3
-            )
+            x = c.text(x, y, "running_page", T.TEXT, bold=True) + 4
         for i, (key, name) in enumerate(VIEWS, 1):
             active = key == app.view
-            label = (
-                f" {i} {name} "
-                if c.w >= 72
-                else f" {'List' if key == 'list' else name} "
-            )
-            if active:
-                c.text(x, y, label, T.ON_ACCENT, T.ACCENT, bold=True)
-            else:
-                c.text(x, y, label, T.MUTED, T.CARD)
-            if not active and c.w >= 72:
-                c.put(x + 1, y, str(i), T.FAINT)
+            if c.w < 64 and key == "list":
+                name = "List"
+            label = f"{i} {name}" if c.w >= 44 else name if c.w >= 32 else str(i)
+            c.text(x, y, label, T.ACCENT if active else T.MUTED, bold=active)
             c.hit(x, y, len(label), 1, partial(app.show_view, key))
-            x += len(label) + 1
+            x += len(label) + (3 if c.w >= 44 else 2)
 
         right = c.w
-        if len(app.sports) > 1:
-            sport = (
-                "All types" if app.sport == "All" else truncate(clean(app.sport), 14)
-            )
-            color = T.MUTED if app.sport == "All" else T.sport_color(app.sport)
-            label = f" ● {sport} "
-            right -= width_of(label)
-            c.text(right, y, label, T.TEXT, T.CARD_HI)
-            c.put(right + 1, y, "●", color)
-            c.hit(right, y, width_of(label), 1, app.action_next_type)
-            right -= 2
+        if app.years and right - x >= 8:
+            # The centre toggles all years. The arrows step through the history.
+            left = right - 8
+            c.text(left, y, "‹ ", T.MUTED)
+            c.ctext(left + 2, y, 4, app.year, T.TEXT, bold=True)
+            c.text(right - 2, y, " ›", T.MUTED)
+            c.hit(left, y, 2, 1, partial(app.action_shift_year, 1))
+            c.hit(left + 2, y, 4, 1, app.action_all_years)
+            c.hit(right - 2, y, 2, 1, partial(app.action_shift_year, -1))
+            right = left - 3
 
-        years = app.years[::-1]
-        if not years:
-            return
-        room = (right - x - 2) // 6 - 1
-        if room < 3:
-            label = f" ‹ {app.year} › "
-            cx = right - len(label)
-            if cx > x:
-                c.text(cx, y, label, T.ACCENT, T.ACCENT_DIM, bold=True)
-                c.hit(cx, y, len(label), 1, app.action_next_year)
-            return
-        idx = years.index(app.year) if app.year in years else len(years) - 1
-        start = max(0, min(idx - room // 2, len(years) - room))
-        shown = ["All", *years[start : start + room]]
-        cx = right - len(shown) * 6
-        if start > 0:
-            c.put(cx + 5, y, "‹", T.FAINT)
-        for yr in shown:
-            label = f"{yr:^6}"[:6] if yr != "All" else " All "
-            if yr == app.year:
-                c.text(cx, y, label, T.ACCENT, T.ACCENT_DIM, bold=True)
-            else:
-                c.text(cx, y, label, T.MUTED)
-            c.hit(cx, y, len(label), 1, partial(app.set_year, yr))
-            cx += 6
+        if len(app.sports) > 1 and right - x >= 5:
+            sport = "All types" if app.sport == "All" else clean(app.sport)
+            label = truncate(sport, min(16, right - x))
+            sx = c.rtext(right, y, label, T.MUTED if app.sport == "All" else T.TEXT)
+            c.hit(sx, y, right - sx, 1, app.action_next_type)
 
 
 class StatusBar(Surface):
@@ -181,21 +161,31 @@ class StatusBar(Surface):
 
     def paint(self, c: Canvas) -> None:
         app: RunningTUI = self.app
-        right = c.rtext(c.w, 0, " quit", T.MUTED)
-        right = c.rtext(right, 0, " q ", T.TEXT, bg=T.CARD_HI, bold=True)
-        c.hit(right, 0, 8, 1, app.exit)
-        end = right - 2
-        right = c.rtext(end, 0, " help", T.MUTED)
-        right = c.rtext(right, 0, " ? ", T.TEXT, bg=T.CARD_HI, bold=True)
-        c.hit(right, 0, end - right, 1, app.action_help)
-        if self.status and width_of(self.status) < right - 20:
-            right = c.rtext(right - 3, 0, self.status, self.status_color)
+        right = c.w
+        for key, desc, action in (
+            ("q", "quit", app.exit),
+            ("?", "help", app.action_help),
+        ):
+            start = right - len(desc) - 2
+            c.spans(start, 0, (key, T.TEXT, True), (" " + desc, T.MUTED))
+            c.hit(start, 0, right - start, 1, action)
+            right = start - 3
+
+        if self.status:
+            c.text(0, 0, self.status, self.status_color, width=right)
+            return
+        view = "map" if app.view == "list" and app.route_map.expanded else app.view
         x = 0
-        for key, desc in HINTS[app.view]:
-            if x + width_of(key) + len(desc) + 5 > right:
+        for key, desc in HINTS[view]:
+            if key == "f" and not app.run_list.current:
+                continue
+            if key in ("m", "space") and not app.route_map.has_route:
+                continue
+            if key == "t" and len(app.sports) < 2:
+                continue
+            if x + width_of(key) + len(desc) + 1 > right:
                 break
-            x = c.text(x, 0, f" {key} ", T.TEXT, T.CARD_HI, bold=True)
-            x = c.text(x, 0, f" {desc}  ", T.MUTED)
+            x = c.spans(x, 0, (key, T.TEXT, True), (" " + desc, T.MUTED)) + 3
 
 
 class HelpBody(Surface):
@@ -203,7 +193,7 @@ class HelpBody(Surface):
         c.fill(0, 0, c.w, c.h, T.CARD)
         c.heading(3, 1, c.w - 6, "Keyboard shortcuts", "esc to close")
         two = c.w >= 80
-        gap = 1 if c.h >= 25 or two else 0
+        gap = 1 if c.h >= 26 or two else 0
         y = 3 if gap else 2
         for i, (group, keys) in enumerate(HELP):
             x, w = (44, c.w - 46) if two and i else (3, 38 if two else c.w - 5)
@@ -239,11 +229,11 @@ class RunningTUI(App):
     Screen {{ background: {T.BG}; color: {T.TEXT}; padding: 0 2; }}
     TopBar {{ height: 3; }}
     StatusBar {{ height: 1; margin-bottom: 0; }}
-    SummaryStrip {{ height: 5; }}
-    #view-list, #view-stats, #view-tracks {{ height: 1fr; }}
+    SummaryStrip {{ height: 4; }}
+    #view-list, #view-stats, #view-tracks, #view-poster {{ height: 1fr; }}
     #run-list {{ width: 42%; max-width: 84; margin-right: 2; }}
     #list-right {{ width: 1fr; }}
-    #detail {{ height: 11; }}
+    #detail {{ height: 9; }}
     #map {{ height: 1fr; }}
 
     .-short TopBar {{ height: 1; }}
@@ -258,6 +248,8 @@ class RunningTUI(App):
     .-narrow.-short #map {{ display: none; }}
     .-narrow.-short #list-right {{ height: 5; }}
 
+    #view-list.empty #list-right {{ display: none; }}
+    #view-list.empty #run-list {{ width: 1fr; max-width: 100%; margin-right: 0; }}
     #view-list.expanded #run-list, #view-list.expanded #detail {{ display: none; }}
     #view-list.expanded #list-right {{ height: 1fr; }}
     #view-list.expanded #map {{ display: block; }}
@@ -291,9 +283,12 @@ class RunningTUI(App):
         Binding("1", "view('list')", "Activities"),
         Binding("2", "view('stats')", "Stats"),
         Binding("3", "view('tracks')", "Tracks"),
+        Binding("4", "view('poster')", "Poster"),
+        Binding("e", "export_poster", "Save Poster"),
         Binding("tab", "cycle_view(1)", "Next View", priority=True),
         Binding("shift+tab", "cycle_view(-1)", "Prev View", priority=True),
         Binding("f", "expand", "Expand Map"),
+        Binding("m", "map_mode", "Map View"),
         Binding("enter", "open", "Open"),
         Binding("escape", "collapse", "Close"),
         Binding("space", "replay", "Replay"),
@@ -342,6 +337,7 @@ class RunningTUI(App):
         self.route_map = RouteMap(self.action_expand, id="map")
         self.stats = StatsView(self._open, self.set_year, id="view-stats")
         self.gallery = Gallery(self._open, id="view-tracks")
+        self.poster = RoutePoster(self._open, id="view-poster")
         yield self.top
         yield self.strip
         with Horizontal(id="view-list"):
@@ -351,6 +347,7 @@ class RunningTUI(App):
                 yield self.route_map
         yield self.stats
         yield self.gallery
+        yield self.poster
         yield self.status
 
     def on_mount(self) -> None:
@@ -410,6 +407,10 @@ class RunningTUI(App):
             else ("No activities yet", "Sync your data, then press r to reload")
         )
         self._reorder()
+        if not acts:
+            self.route_map.expanded = False
+        self._sync_chrome()
+        self.status.repaint()
         self.strip.show(self.summary)
         self.stats.show(self.summary)
         self.top.repaint()
@@ -417,18 +418,24 @@ class RunningTUI(App):
             f"{self.year} · {len(acts)}/{len(self.history.activities)} activities"
         )
 
-    def _reorder(self, keep: Activity | None = None) -> None:
+    def _reorder(self) -> None:
         items = sort_activities(self.summary.data.activities, self.sort)
-        self.run_list.set_items(items, self.sort, keep)
+        self.run_list.set_items(items, self.sort)
         self.gallery.set_items(items)
+        if self.view == "poster":
+            self.poster.show(self.gallery.items, self.year, self.sport)
         self._select(self.run_list.current)
 
     def _select(self, a: Activity | None) -> None:
         self.detail.show(a, self.history)
+        had_route = self.route_map.has_route
         self.route_map.show(a, self.routes)
+        if had_route != self.route_map.has_route:
+            self.status.repaint()
 
     def _open(self, a: Activity) -> None:
-        self._reorder(keep=a)
+        self.run_list.set_items(self.run_list.items, self.sort, keep=a)
+        self._select(a)
         self.show_view("list")
 
     def set_year(self, year: str) -> None:
@@ -438,6 +445,8 @@ class RunningTUI(App):
 
     def show_view(self, name: str) -> None:
         self.view = name
+        if name == "poster":
+            self.poster.show(self.gallery.items, self.year, self.sport)
         for key, _ in VIEWS:
             self.screen_stack[0].query_one(f"#view-{key}").display = key == name
         self._sync_chrome()
@@ -446,9 +455,11 @@ class RunningTUI(App):
 
     def _sync_chrome(self) -> None:
         expanded = self.route_map.expanded
-        self.screen_stack[0].query_one("#view-list").set_class(expanded, "expanded")
-        self.strip.display = self.view != "stats" and not (
-            expanded and self.view == "list"
+        panel = self.screen_stack[0].query_one("#view-list")
+        panel.set_class(expanded, "expanded")
+        panel.set_class(not self.run_list.items, "empty")
+        self.strip.display = bool(self.run_list.items) and (
+            self.view == "tracks" or (self.view == "list" and not expanded)
         )
 
     # ── actions ─────────────────────────────────────────────
@@ -463,9 +474,17 @@ class RunningTUI(App):
         keys = [k for k, _ in VIEWS]
         self.show_view(keys[(keys.index(self.view) + step) % len(keys)])
 
-    def action_move(self, dx: int, dy: int) -> None:
+    @property
+    def grid(self) -> Gallery | None:
+        if self.view == "poster":
+            return self.poster
         if self.view == "tracks":
-            self.gallery.move_by(dx + dy * self.gallery.cols)
+            return self.gallery
+        return None
+
+    def action_move(self, dx: int, dy: int) -> None:
+        if grid := self.grid:
+            grid.move_by(dx + dy * grid.cols)
         elif dx:
             self.action_shift_year(-dx)
         elif self.view == "stats":
@@ -474,16 +493,16 @@ class RunningTUI(App):
             self.action_step(dy)
 
     def action_step(self, step: int) -> None:
-        if self.view == "tracks":
-            self.gallery.move_by(step)
+        if grid := self.grid:
+            grid.move_by(step)
         else:
             self.run_list.move_to(self.run_list.cursor + step)
 
     def action_page(self, step: int) -> None:
         if self.view == "stats":
             self.stats.scroll_by(step * max(1, self.stats.page - 2))
-        elif self.view == "tracks":
-            self.gallery.move_by(step * self.gallery.cols * self.gallery.page)
+        elif grid := self.grid:
+            grid.move_by(step * grid.cols * grid.page)
         else:
             self.action_step(step * max(1, self.run_list.page - 2))
 
@@ -529,6 +548,7 @@ class RunningTUI(App):
     def _set_expanded(self, on: bool) -> None:
         self.route_map.expanded = on
         self.route_map.repaint()
+        self.status.repaint()
         self._sync_chrome()
 
     def action_expand(self) -> None:
@@ -538,14 +558,38 @@ class RunningTUI(App):
     def action_collapse(self) -> None:
         self._set_expanded(False)
 
+    def action_map_mode(self) -> None:
+        if self.view == "list" and self.route_map.expanded:
+            self.route_map.cycle_mode()
+
     def action_open(self) -> None:
-        if self.view == "tracks":
-            self.gallery.open_current()
+        if grid := self.grid:
+            grid.open_current()
         else:
             self.action_expand()
 
+    def action_export_poster(self) -> None:
+        if self.view != "poster":
+            return
+        if not self.poster.items:
+            self.status.flash("No GPS routes to save", T.MUTED)
+            return
+        self._export(self.poster.items, self.poster.title, self.poster.totals)
+
+    @work
+    async def _export(self, items: list[Activity], title: str, totals: str) -> None:
+        self.status.flash("Saving poster…")
+        try:
+            path = await asyncio.to_thread(save_poster, items, title, totals)
+        except Exception as exc:  # noqa: BLE001
+            self.notify(f"Export failed: {exc}", severity="error", markup=False)
+        else:
+            self.status.flash(f"Saved {path}")
+
     def action_replay(self) -> None:
         if self.view == "list":
+            if not self.route_map.display and self.run_list.current:
+                self._set_expanded(True)
             self.route_map.replay()
         elif self.view == "stats":
             self.action_page(1)

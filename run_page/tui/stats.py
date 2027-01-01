@@ -6,14 +6,14 @@ from bisect import bisect_right
 from collections.abc import Callable
 from datetime import date, timedelta
 from functools import partial
-from itertools import pairwise
+from itertools import batched, pairwise
 
 from . import theme as T
 from .braille import BRAILLE_BASE, BrailleCanvas
-from .canvas import Canvas, ScrollSurface, big_width, clean, width_of
+from .canvas import Canvas, ScrollSurface, clean, width_of
 from .data import PERIOD_RANGES, Activity
 from .model import Summary, cumulative
-from .views import delta_span, empty_state, kpis
+from .views import Metric, draw_metrics, empty_state, kpis
 
 Painter = Callable[[Canvas, int, int, int, int], None]
 
@@ -55,7 +55,9 @@ class StatsView(ScrollSurface):
         d = s.data
         wide = w >= 110
         rows: list[list[tuple[float, int, Painter]]] = []
-        rows.append([(1, 9 if w >= 100 else 13, self._hero)])
+        columns = 5 if w >= 76 else 3 if w >= 54 else 2
+        metrics = list(batched(kpis(s), columns))
+        rows.append([(1, 1 + 4 * len(metrics), partial(self._hero, metrics))])
         rows.append([(1, self._heat_height(s, w), self._heatmap)])
 
         trend = (3, 17, self._trend)
@@ -99,66 +101,14 @@ class StatsView(ScrollSurface):
 
     # ── hero ───────────────────────────────────────────────
 
-    def _hero(self, c: Canvas, x: int, y: int, w: int, h: int) -> None:
-        s, d = self.summary, self.summary.data
-        total = (
-            f"{d.total_distance:,.0f}"
-            if d.total_distance >= 1000
-            else f"{d.total_distance:.1f}"
-        )
-        label = "All-time distance" if s.year == "All" else f"{s.year} distance"
-        if s.sport != "All":
-            label += f" · {clean(s.sport)}"
-        c.text(x, y, label, T.MUTED)
-        end = c.big(x, y + 2, total, T.ACCENT, T.TEAL)
-        c.text(end + 1, y + 4, "km", T.MUTED)
-        delta = delta_span(s.delta(), s.year)
-        if not delta and d.first_date:
-            delta = [(f"{d.first_date} → {d.last_date}", T.FAINT)]
-        c.spans(x, y + 5, *delta, limit=x + w)
-
-        items = kpis(s)
-        if h > 7:
-            cw = w // 2
-            for i, (name, val, unit, note) in enumerate(items):
-                cx, cy = x + (i % 2) * cw, y + 7 + (i // 2) * 2
-                c.text(cx, cy, name, T.MUTED)
-                e = c.spans(
-                    cx,
-                    cy + 1,
-                    (val, T.BRIGHT, True),
-                    (f" {unit}  " if unit else "  ", T.MUTED),
-                )
-                c.text(e, cy + 1, note, T.FAINT, width=cx + cw - e - 1)
-            return
-
-        left = x + max(end - x + 4, width_of(label), 24) + 4
-        cw = (x + w - left) // 4
-        colors = [T.BRIGHT, T.BLUE, T.ORANGE, T.AMBER]
-        roomy = all(big_width(v) + len(u) + 3 <= cw - 1 for _, v, u, _ in items)
-        if not roomy:
-            items = [(n, v.replace(",", ""), u, f) for n, v, u, f in items]
-            roomy = all(big_width(v) + 2 <= cw - 1 for _, v, _, _ in items)
-        for i, (name, val, unit, note) in enumerate(items):
-            cx = left + i * cw
-            for r in range(6):
-                c.put(cx - 2, y + r, "│", T.LINE)
-            inline = big_width(val) + len(unit) + 3 <= cw - 1
-            suffix = {"d": "days", "h": "hours"}.get(unit, unit)
-            c.text(
-                cx + 1,
-                y,
-                name if inline or not roomy or not unit else f"{name} ({suffix})",
-                T.MUTED,
-                width=cw - 2,
-            )
-            if roomy:
-                e = c.big(cx + 1, y + 2, val, colors[i], T.mix(colors[i], T.CARD, 0.25))
-                if inline:
-                    c.text(e + 1, y + 4, unit, T.MUTED)
-            else:
-                c.spans(cx + 1, y + 3, (val, colors[i], True), (" " + unit, T.MUTED))
-            c.text(cx + 1, y + 5, note, T.FAINT, width=cw - 3)
+    @staticmethod
+    def _hero(
+        rows: list[tuple[Metric, ...]], c: Canvas, x: int, y: int, w: int, h: int
+    ) -> None:
+        columns = len(rows[0])
+        for row in rows:
+            draw_metrics(c, x, y, w * len(row) // columns, row, notes=True)
+            y += 4
 
     # ── heatmap ────────────────────────────────────────────
 

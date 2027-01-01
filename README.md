@@ -266,17 +266,21 @@ uv run run_page /path/to/your/activities.json
 
 Keyboard shortcuts inside TUI:
 
-- `1` / `2` / `3` – Switch between Activities, Stats and Tracks views
-- `←` / `→` or `[` / `]` – Change year filter
-- `↑` / `↓` – Navigate activities
+- `1` / `2` / `3` / `4` – Switch between Activities, Stats, Tracks and Poster
+- `[` / `]` – Change year. In Activities and Stats, `←` / `→` also work
+- `↑` / `↓` – Navigate activities. In Tracks and Poster, use all four arrows to select a route and `Enter` to open the activity
+- `e` – In Poster, save all valid GPS routes matching the current filters in the selected order as one SVG. The file is named `routes-<timestamp>.svg` in the directory where you launched the TUI
 - `y` – Cycle through years
 - `a` – Toggle all years
 - `t` – Cycle through activity types
 - `s` – Change sort order
 - `f` – Expand the route map
-- `Space` – Replay the route
+- `m` – Cycle through nearby tracks, a wider area and the current route alone on the expanded map
+- `Space` – Replay the route with distance progress
 - `?` – Show all shortcuts
 - `q` – Quit
+
+The map uses only local activities. Thin blue lines show nearby tracks from your history. Coloured numbers mark kilometres from the start, estimated from the simplified track and total distance. Smaller maps show fewer markers to keep the route legible.
 
 ## Docker
 

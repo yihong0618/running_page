@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 
 from textual import events
 from textual.timer import Timer
 
 from . import theme as T
-from .braille import RouteIndex, RouteScene, decode_route, draw_track, thumbnail
+from .braille import RouteIndex, RouteScene, decode_route, thumbnail
 from .canvas import Canvas, ScrollSurface, Surface, clean, width_of
 from .data import Activity
 from .model import History, Summary
@@ -38,23 +39,51 @@ def empty_state(c: Canvas, title: str, hint: str = "") -> None:
         c.ctext(0, y + 1, c.w, hint, T.MUTED)
 
 
-def delta_span(delta: float | None, year: str) -> list[tuple]:
-    if delta is None or not year.isdigit():
-        return []
-    up = delta >= 0
-    return [
-        (f"{'▲' if up else '▼'} {abs(delta) * 100:.0f}%", T.GREEN if up else T.RED),
-        (f" vs {int(year) - 1}", T.MUTED),
-    ]
+Metric = tuple[str, str, str, str]  # label, value, unit, note
 
 
-def kpis(s: Summary) -> list[tuple[str, str, str, str]]:
+def draw_metrics(
+    c: Canvas, x: int, y: int, w: int, metrics: Sequence[Metric], *, notes: bool = False
+) -> None:
+    """Align values and labels, keeping each metric within its own column."""
+    for i, (label, value, unit, note) in enumerate(metrics):
+        left = x + w * i // len(metrics)
+        right = x + w * (i + 1) // len(metrics) - 1
+        color = T.ACCENT if label == "Distance" else T.BRIGHT
+        c.text(left, y, label, T.MUTED, width=right - left)
+        c.spans(left, y + 1, (value, color, True), (" " + unit, T.MUTED), limit=right)
+        if notes and width_of(note) <= right - left:
+            c.text(left, y + 2, note, T.FAINT)
+
+
+def draw_inline(c: Canvas, y: int, metrics: list[Metric]) -> None:
+    x = 3
+    for label, value, unit, _ in metrics:
+        suffix = f" {unit}" if unit else ""
+        if x + len(value) + len(suffix) > c.w - 3:
+            break
+        color = T.ACCENT if label == "Distance" else T.BRIGHT
+        x = c.spans(x, y, (value, color, True), (suffix, T.MUTED)) + 3
+
+
+def kpis(s: Summary) -> list[Metric]:
     """(label, value, unit, footnote) for the headline metrics."""
     d = s.data
     hours = d.total_time_sec / 3600
     avg = d.total_distance / d.total_count if d.total_count else 0
-    active = len(s.daily)
+    avg_time = d.total_time_sec / d.total_count if d.total_count else 0
+    delta = s.delta()
+    note = ""
+    if delta is not None and s.year.isdigit():
+        note = f"{delta:+.0%} vs {int(s.year) - 1}"
+    elif d.first_date and d.last_date:
+        note = (
+            f"{d.first_date[:4]} – {d.last_date[:4]}"
+            if not s.single_year
+            else f"since {d.first_date[:7]}"
+        )
     return [
+        ("Distance", T.fmt_km(d.total_distance), "km", note),
         (
             "Activities" if s.noun[0] != "run" else "Runs",
             f"{d.total_count:,}",
@@ -65,7 +94,7 @@ def kpis(s: Summary) -> list[tuple[str, str, str, str]]:
             "Time",
             f"{hours:,.0f}" if hours >= 10 else f"{hours:.1f}",
             "h",
-            f"{T.plural(active, 'active day')}",
+            f"{T.fmt_clock(avg_time)} avg",
         ),
         (
             "Avg pace",
@@ -73,7 +102,7 @@ def kpis(s: Summary) -> list[tuple[str, str, str, str]]:
             "/km",
             f"best {T.fmt_pace(s.fastest.pace_seconds_per_km)}" if s.fastest else "",
         ),
-        ("Best streak", str(s.streak), "d", f"longest {d.total_max_distance:.1f} km"),
+        ("Best streak", str(s.streak), "d", f"{len(s.daily):,} days"),
     ]
 
 
@@ -94,66 +123,28 @@ class SummaryStrip(Surface):
         if s is None:
             return
         c.card(0, 0, c.w, c.h)
-        d = s.data
-        label = "All time" if s.year == "All" else s.year
-        if s.sport != "All":
-            label += f" · {clean(s.sport)}"
-        total = T.fmt_km(d.total_distance)
-        if d.total_distance >= 1000:
-            total = f"{d.total_distance:,.0f}"
-
-        if c.h < 5:
-            x = c.spans(
-                2,
-                1 if c.h > 2 else 0,
-                (label + "  ", T.MUTED),
-                (total, T.ACCENT, True),
-                (" km", T.MUTED),
-            )
-            for name, val, unit, _ in kpis(s):
-                part = f"   {val}{unit} {name.lower()}"
-                if x + width_of(part) > c.w - 2:
-                    break
-                x = c.spans(
-                    x,
-                    1 if c.h > 2 else 0,
-                    ("   ", T.MUTED),
-                    (val + unit, T.BRIGHT, True),
-                    (" " + name.lower(), T.MUTED),
-                )
+        metrics = kpis(s)
+        if c.h >= 4:
+            draw_metrics(c, 3, 1, c.w - 4, metrics[: max(1, (c.w - 4) // 13)])
             return
 
-        x = c.big(3, 1, total, T.ACCENT, T.TEAL)
-        delta = delta_span(s.delta(), s.year)
-        if not delta and d.first_date and d.first_date[:4] != d.last_date[:4]:
-            delta = [(f"{d.first_date[:4]} – {d.last_date[:4]}", T.FAINT)]
-        c.text(x + 2, 1, label, T.BRIGHT, bold=True)
-        c.spans(x + 2, 2, *delta)
-        c.text(x + 2, 3, "km", T.MUTED)
-        x += 2 + max(width_of(label), sum(width_of(p[0]) for p in delta), 4) + 3
-
-        for name, val, unit, note in kpis(s):
-            w = max(width_of(name), width_of(val) + len(unit) + 1, width_of(note))
-            if x + w + 4 > c.w:
-                return
-            for y in (1, 2, 3):
-                c.put(x, y, "│", T.LINE)
-            x += 3
-            c.text(x, 1, name, T.MUTED)
-            c.spans(x, 2, (val, T.BRIGHT, True), (" " + unit if unit else "", T.MUTED))
-            c.text(x, 3, note, T.FAINT)
-            x += w + 3
-
-        room = c.w - x - 3
-        if room >= 16 and s.series:
-            w = min(room, len(s.series))
-            c.sparkline(c.w - 3 - w, 1, w, 3, s.series, T.ACCENT)
+        units = {"Avg pace": "/km avg", "Best streak": "day streak"}
+        draw_inline(
+            c,
+            1,
+            [
+                (name, value, units.get(name, unit or name.lower()), note)
+                for name, value, unit, note in metrics
+            ],
+        )
 
 
 # ── activity list ──────────────────────────────────────────
 
 
 class ActivityList(ScrollSurface):
+    FIRST_ROW = 2
+
     def __init__(self, on_select: Callback, on_sort: Callable[[], None], **kwargs):
         super().__init__(**kwargs)
         self.on_select = on_select
@@ -166,7 +157,7 @@ class ActivityList(ScrollSurface):
         self.sort = "Newest"
         self.multi_year = False
         self.multi_type = False
-        self.scale = 1.0
+        self.has_hr = False
         self.month_km: dict[str, float] = {}
         self.message = ("No activities", "")
 
@@ -190,8 +181,7 @@ class ActivityList(ScrollSurface):
             self.rows.append(i)
         self.multi_year = len({a.year for a in items}) > 1
         self.multi_type = len({a.sport_type_normalized for a in items}) > 1
-        dists = sorted(a.distance_km for a in items)
-        self.scale = (dists[int(len(dists) * 0.95)] if dists else 1.0) or 1.0
+        self.has_hr = any(a.average_heartrate for a in items)
         self.cursor, self.scroll_top, self.hover = 0, 0, -1
         if keep is not None:
             for i, a in enumerate(items):
@@ -219,58 +209,54 @@ class ActivityList(ScrollSurface):
 
     def _columns(self, w: int) -> list[tuple[str, int]]:
         dated = self.sort in ("Newest", "Oldest")
-        date_w = 6 if dated else (11 if self.multi_year else 6)
-        cols = [("Date", date_w), ("Dist", 6), ("Time", 7), ("Pace", 5)]
-        used = sum(cw + 2 for _, cw in cols)
-        extra = [("HR", 3)]
-        if self.multi_type:
-            extra.insert(0, ("Type", 7))
-        for name, cw in extra:
-            if used + cw + 2 <= w:
+        date_w = 6
+        if self.multi_year and not dated:
+            date_w = 11 if w >= 37 else 8
+        cols = [("Date", date_w), ("km", 6)]
+        remaining = w - date_w - 8
+        for name, cw in [("Time", 7), ("Pace", 6), ("Type", 7), ("HR", 3)]:
+            if name == "Time" and self.sort == "Fastest" and remaining < 17:
+                continue
+            if name == "Type" and not self.multi_type:
+                continue
+            if name == "HR" and not self.has_hr:
+                continue
+            if remaining >= cw + 2:
                 cols.append((name, cw))
-                used += cw + 2
-        rest = w - used
-        bar = min(12, rest)
-        if bar >= 4:
-            cols.insert(2, ("", bar - 1))
-            rest -= bar
-        if rest >= 26:
-            cols.insert(1, ("Name", rest - 14))
+                remaining -= cw + 2
+        if remaining >= 23:
             cols.append(("City", 10))
-        elif rest >= 10:
-            cols.insert(1, ("Name", rest - 2))
-        elif rest > 0:
-            cols[0] = ("Date", date_w + rest)
+            remaining -= 12
+        if remaining >= 10:
+            cols.insert(1, ("Name", remaining - 2))
+        else:
+            cols[0] = ("Date", date_w + max(0, remaining))
         return cols
-
-    @staticmethod
-    def _gap(cols: list[tuple[str, int]], k: int) -> int:
-        return 1 if k + 1 < len(cols) and cols[k + 1][0] == "" else 2
 
     def paint(self, c: Canvas) -> None:
         c.card(0, 0, c.w, c.h)
-        if c.h < 6 or c.w < 20:
-            return
-        sort_label = f"{"↑" if self.sort in ("Oldest", "Fastest") else "↓"} {self.sort}"
-        c.heading(2, 1, c.w - 4, "Activities")
-        c.text(15, 1, f"{len(self.items):,}", T.MUTED)
-        sx = c.rtext(c.w - 2, 1, sort_label, T.MUTED)
-        c.hit(sx, 1, width_of(sort_label), 1, self.on_sort)
         if not self.items:
             empty_state(c, *self.message)
+            return
+        if c.h < 4 or c.w < 20:
             return
 
         left, inner = 3, c.w - 6
         cols = self._columns(inner)
+        sort_col = {"Longest": "km", "Fastest": "Pace"}.get(self.sort, "Date")
+        arrow = "↑" if self.sort in ("Oldest", "Fastest") else "↓"
         x = left
-        for k, (name, cw) in enumerate(cols):
+        for name, cw in cols:
+            label = f"{name} {arrow}" if name == sort_col else name
+            color = T.TEXT if name == sort_col else T.MUTED
             if name in ("Date", "Name", "Type", "City"):
-                c.text(x, 3, name, T.FAINT)
-            elif name:
-                c.rtext(x + cw, 3, "km" if name == "Dist" else name, T.FAINT)
-            x += cw + self._gap(cols, k)
+                c.text(x, 1, label, color)
+            else:
+                c.rtext(x + cw, 1, label, color)
+            x += cw + 2
+        c.hit(left, 1, inner, 1, self.on_sort)
 
-        top = 4
+        top = self.FIRST_ROW
         self.clamp(len(self.rows), c.h - top - 1)
         for i in range(self.page):
             r = self.scroll_top + i
@@ -278,11 +264,14 @@ class ActivityList(ScrollSurface):
                 break
             y, row = top + i, self.rows[r]
             if isinstance(row, str):
-                title = f"{T.MONTHS[int(row[5:7]) - 1]} {row[:4]}"
-                end = c.text(left, y, title, T.ACCENT, bold=True)
+                title = T.MONTHS[int(row[5:7]) - 1]
+                if self.multi_year:
+                    title += f" {row[:4]}"
+                c.fill(1, y, c.w - 3, 1, T.CARD_HI)
+                c.text(left, y, title, T.TEXT, bold=True)
                 km = f"{self.month_km[row]:,.1f} km"
-                start = c.rtext(left + inner, y, km, T.MUTED)
-                c.hline(end + 1, y, start - end - 2)
+                if len(title) + len(km) + 2 <= inner:
+                    c.rtext(left + inner, y, km, T.MUTED)
                 continue
             self._paint_row(c, row, y, left, cols)
             c.hit(0, y, c.w, 1, partial(self.move_to, row))
@@ -292,17 +281,14 @@ class ActivityList(ScrollSurface):
         a = self.items[idx]
         sel = idx == self.cursor
         if sel or idx == self.hover:
-            c.fill(
-                1, y, c.w - 3, 1, T.mix(T.CARD, T.ACCENT, 0.13) if sel else T.CARD_HI
-            )
+            c.fill(1, y, c.w - 3, 1, T.ACCENT_DIM if sel else T.CARD_HI)
         if sel:
             c.put(1, y, "▌", T.ACCENT)
         base = T.BRIGHT if sel else T.TEXT
         dim = T.TEXT if sel else T.MUTED
-        race = T.RACE_COLORS.get(a.race_label or "")
         d = a.date_obj
         x = left
-        for k, (name, cw) in enumerate(cols):
+        for name, cw in cols:
             if name == "Date":
                 if self.sort in ("Newest", "Oldest"):
                     c.spans(
@@ -313,18 +299,14 @@ class ActivityList(ScrollSurface):
                     )
                 else:
                     txt = f"{T.MONTHS[d.month - 1]} {d.day:02d}"
-                    c.text(
-                        x,
-                        y,
-                        f"{txt} {d.year}" if self.multi_year else txt,
-                        base,
-                        bold=sel,
-                    )
+                    if self.multi_year:
+                        txt = f"{txt} {d.year}" if cw >= 11 else a.date_local[2:]
+                    c.text(x, y, txt, base, bold=sel)
             elif name == "City":
                 c.text(x, y, clean(a.city), dim, width=cw)
             elif name == "Name":
                 c.text(x, y, clean(a.name), dim, width=cw)
-            elif name == "Dist":
+            elif name == "km":
                 c.rtext(
                     x + cw,
                     y,
@@ -333,12 +315,9 @@ class ActivityList(ScrollSurface):
                         if a.distance_km < 1000
                         else f"{a.distance_km:.0f}"
                     ),
-                    race or base,
-                    bold=True,
+                    T.ACCENT if sel else base,
+                    bold=sel,
                 )
-            elif name == "":
-                color = race or (T.ACCENT if sel else T.mix(T.CARD, T.ACCENT, 0.5))
-                c.meter(x, y, cw, a.distance_km / self.scale, color, track=None)
             elif name == "Time":
                 c.rtext(x + cw, y, T.fmt_clock(a.moving_seconds), dim)
             elif name == "Pace":
@@ -351,14 +330,14 @@ class ActivityList(ScrollSurface):
                     x,
                     y,
                     clean(a.sport_type_normalized),
-                    T.sport_color(a.sport_type_normalized),
+                    dim,
                     width=cw,
                 )
-            x += cw + self._gap(cols, k)
+            x += cw + 2
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        r = self.scroll_top + event.y - 4
-        row = self.rows[r] if event.y >= 4 and r < len(self.rows) else -1
+        r = self.scroll_top + event.y - self.FIRST_ROW
+        row = self.rows[r] if event.y >= self.FIRST_ROW and r < len(self.rows) else -1
         hover = row if isinstance(row, int) else -1
         if hover != self.hover:
             self.hover = hover
@@ -387,151 +366,69 @@ class DetailPanel(Surface):
         c.card(0, 0, c.w, c.h)
         a = self.activity
         if a is None:
-            empty_state(c, "Nothing selected")
             return
-        x0, w = 3, c.w - 6
-        right = x0 + w
 
-        badges = []
+        left, right = 3, c.w - 3
+        sport = clean(a.sport_type_normalized)
+        tags = []
         if a.race_label:
-            badges.append(
-                (T.RACE_NAMES[a.race_label], T.RACE_COLORS[a.race_label], True)
-            )
+            tags.append(T.RACE_NAMES[a.race_label])
+        elif (a.subtype or "").lower() == "trail":
+            tags.append("Trail")
+        elif a.name and a.name != sport:
+            tags.append(sport)
         if (a.streak or 0) > 1:
-            badges.append((f"{a.streak}-day streak", T.ORANGE, False))
-        if (a.subtype or "").lower() == "trail":
-            badges.append(("Trail", T.GREEN, False))
-        badges.append(
-            (
-                clean(a.sport_type_normalized),
-                T.sport_color(a.sport_type_normalized),
-                False,
-            )
-        )
-        bx = right
-        for text, color, solid in badges:
-            bw = width_of(text) + 2
-            if bx - bw < x0 + 16:
-                break
-            bx -= bw
-            c.badge(bx, 1, text, color, solid)
-            bx -= 1
-        c.text(
-            x0,
-            1,
-            clean(a.name) or a.sport_type_normalized,
-            T.BRIGHT,
-            bold=True,
-            width=bx - x0 - 1,
-        )
-
-        place = clean(a.city)
-        meta = f"{T.fmt_date(a)} · {a.start_date_local[11:16]} · {a.period}"
-        c.text(x0, 2, meta + (f" · {place}" if place else ""), T.MUTED, width=w)
+            tags.append(f"{a.streak}-day streak")
+        tag = " · ".join(tags)
+        end = right
+        if tag and width_of(tag) + 16 <= right - left:
+            end = c.rtext(right, 1, tag, T.MUTED) - 2
+        c.text(left, 1, clean(a.name) or sport, T.BRIGHT, bold=True, width=end - left)
+        meta = [T.fmt_date(a), a.start_date_local[11:16], clean(a.city)]
+        c.text(left, 2, " · ".join(filter(None, meta)), T.MUTED, width=right - left)
 
         metrics = [
-            ("Time", T.fmt_clock(a.moving_seconds), "", T.BRIGHT),
-            ("Pace", T.fmt_pace(a.pace_seconds_per_km), "/km", T.BRIGHT),
+            ("Distance", T.fmt_km(a.distance_km), "km", ""),
+            ("Time", T.fmt_clock(a.moving_seconds), "", ""),
+            ("Pace", T.fmt_pace(a.pace_seconds_per_km), "/km", ""),
         ]
         if a.average_heartrate:
-            metrics.append(("Heart rate", f"{a.average_heartrate:.0f}", "bpm", T.RED))
-        if a.elevation_gain:
-            metrics.append(("Elevation", f"{a.elevation_gain:,.0f}", "m", T.TEAL))
-
-        dist = f"{a.distance_km:.2f}" if a.distance_km < 100 else f"{a.distance_km:.1f}"
-        stops = T.route_stops(a)
-        compact = c.h < 9
-        if compact:
-            x = c.spans(x0, 3, (dist, stops[1], True), (" km", T.MUTED))
-            for _, val, unit, color in metrics:
-                if x + len(val) + len(unit) + 4 > right:
-                    break
-                x = c.spans(
-                    x,
-                    3,
-                    ("   ", T.MUTED),
-                    (val, color, True),
-                    (" " + unit if unit else "", T.MUTED),
+            metrics.append(
+                (
+                    "Heart rate" if right - left >= 56 else "HR",
+                    f"{a.average_heartrate:.0f}",
+                    "bpm",
+                    "",
                 )
-            return
-
-        ctx = self.history.context(a) if self.history else None
-        x = c.big(x0, 4, dist, stops[0], stops[2])
-        c.text(x + 1, 6, "km", T.MUTED)
-        mx = x + 6
-        room = right - mx
-        need = [max(len(m[0]), len(m[1]) + len(m[2]) + 1) for m in metrics]
-        while metrics and sum(need) + 2 * (len(metrics) - 1) > room:
-            metrics.pop()
-            need.pop()
-        if metrics:
-            gap = min(6, (room - sum(need)) // max(1, len(metrics)))
-            gap = max(2, gap)
-            for (name, val, unit, color), mw in zip(metrics, need):
-                c.text(mx, 4, name, T.MUTED)
-                c.spans(
-                    mx, 5, (val, color, True), (" " + unit if unit else "", T.MUTED)
-                )
-                rank = (ctx.pace_rank or 0) if ctx and name == "Pace" else 0
-                if rank >= 0.5:
-                    top = max(1, round((1 - rank) * 100))
-                    c.text(mx, 6, f"top {top}%", T.ACCENT if top <= 20 else T.FAINT)
-                mx += mw + gap
-        spare = right - mx - 2
-        if spare >= 16 and self.history:
-            recent = self.history.recent(a, min(30, spare))
-            sx = right - len(recent)
-            c.rtext(right, 4, f"Last {len(recent)}", T.MUTED)
-            peak = max(r.distance_km for r in recent) or 1
-            for i, r in enumerate(recent):
-                color = stops[1] if r is a else T.mix(T.CARD, stops[1], 0.4)
-                c.vbar(sx + i, 6, 1, 2, max(0.07, r.distance_km / peak), color)
-
-        if not ctx or c.h < 11:
-            return
-        y = 8
-        c.hline(x0, y - 1, w, T.LINE, "╌")
-        d = a.date_obj
-        cells = [
-            (f"Week {ctx.week_no}", f"{ctx.week_km:.1f}", None),
-            (
-                f"{T.MONTHS[d.month - 1]} · #{ctx.month_idx}/{ctx.month_count}",
-                f"{ctx.month_km:.1f}",
-                None,
-            ),
-            (
-                f"{d.year} · #{ctx.year_idx}/{ctx.year_count}",
-                f"{ctx.year_km:,.0f}",
-                ctx.year_km / (ctx.year_total or 1),
-            ),
-        ]
-        cw = w // 3
-        for i, (name, val, frac) in enumerate(cells):
-            cx = x0 + i * cw
-            c.text(cx, y, name, T.MUTED, width=cw - 2)
-            end = c.spans(
-                cx, y + 1, (val, T.BRIGHT, True), (" km", T.MUTED), limit=cx + cw - 1
             )
-            spare = cx + cw - 3 - end - 1
-            if i == 0 and spare >= 7:
-                peak = max(ctx.week_days) or 1
-                for k, v in enumerate(ctx.week_days):
-                    color = (
-                        T.ACCENT if k == d.weekday() else T.mix(T.CARD, T.ACCENT, 0.4)
-                    )
-                    if v > 0:
-                        c.vbar(end + 2 + k, y + 1, 1, 1, max(0.15, v / peak), color)
-                    else:
-                        c.put(end + 2 + k, y + 1, "·", T.FAINT)
-            elif frac is not None and spare >= 5:
-                c.meter(end + 2, y + 1, spare, frac, T.ACCENT, start=T.TEAL)
+        if a.elevation_gain:
+            metrics.append(("Elevation", f"{a.elevation_gain:,.0f}", "m", ""))
+        if c.h < 9:
+            draw_inline(c, 3, metrics)
+            return
+
+        draw_metrics(c, left, 4, right - left, metrics)
+        ctx = self.history.context(a) if self.history else None
+        if ctx:
+            totals = [
+                f"Week {ctx.week_km:.1f} km",
+                f"{T.MONTHS[a.date_obj.month - 1]} {ctx.month_km:.1f} km",
+                f"{a.year} {ctx.year_km:,.0f} km",
+            ]
+            if ctx.pace_rank and ctx.pace_rank >= 0.5:
+                totals.append(f"Pace top {max(1, round((1 - ctx.pace_rank) * 100))}%")
+            x = left
+            for label in totals:
+                if x + len(label) > right:
+                    break
+                x = c.text(x, 7, label, T.MUTED) + 3
 
 
 # ── route map ──────────────────────────────────────────────
 
 
 class RouteMap(Surface):
-    DURATION = 0.55
+    MODES = ("Nearby tracks", "Wide area", "Route only")
 
     def __init__(self, on_expand: Callable[[], None], **kwargs) -> None:
         super().__init__(**kwargs)
@@ -541,6 +438,8 @@ class RouteMap(Surface):
         self.scene: RouteScene | None = None
         self.scene_key: tuple | None = None
         self.progress = 1.0
+        self.mode = self.MODES[0]
+        self.quick = False
         self.started = 0.0
         self.last_change = 0.0
         self.timer: Timer | None = None
@@ -556,8 +455,20 @@ class RouteMap(Surface):
         if rapid or a is None or self.app.animation_level == "none":
             self._stop()
         else:
-            self.replay()
+            self.replay(quick=True)
         self.repaint()
+
+    @property
+    def has_route(self) -> bool:
+        return (
+            self.activity is not None
+            and decode_route(self.activity.summary_polyline) is not None
+        )
+
+    def cycle_mode(self) -> None:
+        if self.has_route:
+            self.mode = self.MODES[(self.MODES.index(self.mode) + 1) % len(self.MODES)]
+            self.repaint()
 
     def _stop(self) -> None:
         if self.timer:
@@ -565,59 +476,75 @@ class RouteMap(Surface):
             self.timer = None
         self.progress = 1.0
 
-    def replay(self) -> None:
+    def replay(self, *, quick: bool = False) -> None:
         self._stop()
-        if self.activity is None or not decode_route(self.activity.summary_polyline):
+        if not self.has_route:
             return
         self.progress = 0.0
+        self.quick = quick
         self.started = time.monotonic()
         self.timer = self.set_interval(1 / 30, self._tick)
 
     def _tick(self) -> None:
-        t = (time.monotonic() - self.started) / self.DURATION
+        t = (time.monotonic() - self.started) / (0.55 if self.quick else 5.0)
         if t >= 1:
             self._stop()
         else:
-            self.progress = 1 - (1 - t) ** 2
+            self.progress = 1 - (1 - t) ** 2 if self.quick else t
         self.repaint()
 
     def paint(self, c: Canvas) -> None:
         c.card(0, 0, c.w, c.h)
         a = self.activity
-        if a is None or c.h < 6 or c.w < 16:
-            empty_state(c, "No route to show")
+        if a is None:
             return
-        route = decode_route(a.summary_polyline)
-        title = "Route"
-        if self.expanded:
-            title = (
-                f"{clean(a.name) or 'Route'} · {a.distance_km:.2f} km · {T.fmt_date(a)}"
-            )
-        c.heading(2, 1, c.w - 20, title, color=T.activity_color(a))
-        toggle = "esc close" if self.expanded else "f expand"
-        tx = c.rtext(c.w - 2, 1, toggle, T.MUTED)
-        c.hit(tx, 1, width_of(toggle), 1, self.on_expand)
+        c.hit(0, 0, c.w, c.h, self.on_expand)
+        if c.h < 6 or c.w < 16:
+            empty_state(c, "Press f to expand")
+            return
 
-        x, y, w, h = 1, 2, c.w - 2, c.h - 3
-        if route is None:
-            draw_track(c, x, y, w, h - 2, T.activity_color(a))
-            c.ctext(0, c.h - 3, c.w, "No GPS route for this activity", T.MUTED)
-            return
-        if tx - 20 > 12 and not self.expanded:
-            c.spans(
-                tx - 18,
-                1,
-                ("● ", T.GREEN),
-                ("start  ", T.MUTED),
-                ("◉ ", T.BRIGHT),
-                ("end", T.MUTED),
+        x, y, w, h = 1, 1, c.w - 2, c.h - 2
+        route = decode_route(a.summary_polyline)
+        if self.expanded:
+            right = c.rtext(c.w - 3, 1, "esc close", T.MUTED)
+            if route and c.w >= 46:
+                right = c.rtext(right - 3, 1, f"m {self.mode}", T.ACCENT)
+                c.hit(right, 1, len(self.mode) + 2, 1, self.cycle_mode)
+            title = f"{clean(a.name) or 'Route'} · {a.distance_km:.2f} km"
+            city = clean(a.city)
+            located = f"{title} · {a.date_local} · {city}"
+            title = (
+                located
+                if city and width_of(located) <= right - 5
+                else f"{title} · {T.fmt_date(a)}"
             )
-        key = (id(a), w, h, id(self.index))
+            c.text(3, 1, title, T.BRIGHT, bold=True, width=right - 5)
+            y, h = 2, c.h - 3
+        if route is None:
+            empty_state(c, "No GPS route for this activity")
+            return
+        mode = self.mode if self.expanded else "Route only"
+        index = None if mode == "Route only" else self.index
+        key = (id(a), w, h, id(index), mode)
         if key != self.scene_key or self.scene is None:
-            self.scene = RouteScene(route, w, h, T.route_stops(a), self.index)
+            self.scene = RouteScene(
+                route,
+                w,
+                h,
+                T.route_stops(a),
+                index,
+                distance_km=a.distance_km,
+                zoom=0.4 if mode == "Wide area" else 1.0,
+            )
             self.scene_key = key
         self.scene.paint(c, x, y, self.progress)
-        self.scene.paint_overlay(c, x, y)
+        self.scene.paint_overlay(
+            c,
+            x,
+            y,
+            expanded=self.expanded,
+            progress=1.0 if self.quick else self.progress,
+        )
 
 
 # ── gallery ────────────────────────────────────────────────
@@ -664,6 +591,17 @@ class Gallery(ScrollSurface):
         tw = (width - (self.cols - 1)) // self.cols
         rows_vis = max(1, round(c.h / 11))
         th = max(6, c.h // rows_vis)
+        self._fit_rows(rows_vis)
+        pad = (width - (tw * self.cols + self.cols - 1)) // 2
+        for r in range(rows_vis):
+            for k in range(self.cols):
+                i = (self.scroll_top + r) * self.cols + k
+                if i >= len(self.items):
+                    break
+                self._tile(c, i, pad + k * (tw + 1), r * th, tw, th)
+        c.scrollbar(c.w - 1, 0, c.h, self.scroll_top * th, self.total * th)
+
+    def _fit_rows(self, rows_vis: int) -> None:
         n_rows = -(-len(self.items) // self.cols)
         row = self.cursor // self.cols
         if self.follow:
@@ -672,36 +610,24 @@ class Gallery(ScrollSurface):
             elif row >= self.scroll_top + rows_vis:
                 self.scroll_top = row - rows_vis + 1
         self.clamp(n_rows, rows_vis)
-        pad = (width - (tw * self.cols + self.cols - 1)) // 2
-        for r in range(rows_vis):
-            for k in range(self.cols):
-                i = (self.scroll_top + r) * self.cols + k
-                if i >= len(self.items):
-                    break
-                self._tile(c, i, pad + k * (tw + 1), r * th, tw, th)
-        c.scrollbar(c.w - 1, 0, c.h, self.scroll_top * th, n_rows * th)
 
     def _tile(self, c: Canvas, i: int, x: int, y: int, w: int, h: int) -> None:
         a = self.items[i]
         sel = i == self.cursor
-        color = T.activity_color(a)
-        bg = T.mix(T.CARD_HI, color, 0.12) if sel else T.CARD
+        bg = T.ACCENT_DIM if sel else T.CARD
         c.card(x, y, w, h, bg)
-        if sel:
-            for cy in range(y + 1, y + h - 1):
-                c.put(x, cy, "▌", color)
         stops = T.route_stops(a)
         cells = thumbnail(a.summary_polyline, w - 4, h - 4)
         for cx, cy, ch, v in cells:
-            fg = T.gradient(stops, v)
-            c.put(x + 2 + cx, y + 1 + cy, ch, fg if sel else T.mix(fg, bg, 0.15))
+            fg = T.gradient(stops, v) if sel else T.MUTED
+            c.put(x + 2 + cx, y + 1 + cy, ch, fg)
         if not cells:
             c.ctext(x, y + h // 2 - 1, w, "·", T.FAINT)
         d = a.date_obj
         end = c.spans(
             x + 2,
             y + h - 2,
-            (f"{a.distance_km:.1f}", T.BRIGHT if sel else color, True),
+            (f"{a.distance_km:.1f}", T.ACCENT if sel else T.TEXT, sel),
             (" km", T.MUTED),
         )
         label = f"{T.MONTHS[d.month - 1]} {d.day}"
@@ -717,3 +643,74 @@ class Gallery(ScrollSurface):
         else:
             self.cursor = i
             self.repaint()
+
+
+class RoutePoster(Gallery):
+    """A continuous sheet of routes with a single caption for the selection."""
+
+    def __init__(self, on_open: Callback, **kwargs) -> None:
+        super().__init__(on_open, **kwargs)
+        self.source: list[Activity] | None = None
+        self.title = self.totals = ""
+
+    def show(self, items: list[Activity], year: str, sport: str) -> None:
+        # Only decode the full selection when the poster is opened.
+        if items is self.source:
+            return
+        self.source = items
+        self.set_items([a for a in items if decode_route(a.summary_polyline)])
+        period = "All years" if year == "All" else year
+        self.title = f"{period} · {clean(sport) if sport != 'All' else 'All types'}"
+        km = sum(a.distance_km for a in self.items)
+        self.totals = f"{T.plural(len(self.items), 'route')} · {T.fmt_km(km)} km"
+
+    def paint(self, c: Canvas) -> None:
+        c.card(0, 0, c.w, c.h)
+        if not self.items:
+            empty_state(c, "No GPS routes", "Try another year or activity type")
+            return
+        if c.w < 12 or c.h < 8:
+            empty_state(c, "Enlarge the terminal")
+            return
+        w, h = c.w - 4, c.h - 6
+        c.heading(2, 1, w, self.title, self.totals)
+        # Terminal cells are twice as tall as they are wide. Enlarge sparse
+        # selections, but keep dense grids large enough to read and scroll.
+        n = len(self.items)
+        self.cols = min(n, max(1, w // 16), math.ceil(math.sqrt(n * w / (2 * h))))
+        rows = min(max(1, h // 7), math.ceil(n / self.cols))
+        self._fit_rows(rows)
+        tw, th = w // self.cols, h // rows
+        first = self.scroll_top * self.cols
+        last = min(n, first + rows * self.cols)
+        if not self.follow:
+            self.cursor = max(first, min(self.cursor, last - 1))
+        for i in range(first, last):
+            row, col = divmod(i - first, self.cols)
+            x, y = 2 + col * w // self.cols, 3 + row * h // rows
+            a = self.items[i]
+            if i == self.cursor:
+                c.fill(x, y, tw, th, T.ACCENT_DIM)
+            stops = T.route_stops(a)
+            # Match the SVG's diagonal gradient even where several laps overlap.
+            for dx, dy, ch, _ in thumbnail(a.summary_polyline, tw - 2, th):
+                v = ((dx + 0.5) / (tw - 2) + (dy + 0.5) / th) / 2
+                c.put(x + 1 + dx, y + dy, ch, T.gradient(stops, v))
+            c.hit(x, y, tw, th, partial(self._click, i))
+        c.scrollbar(
+            c.w - 1,
+            3,
+            h,
+            round(self.scroll_top * h / rows),
+            round(self.total * h / rows),
+        )
+        a = self.items[self.cursor]
+        y = c.h - 2
+        right = c.rtext(c.w - 2, y, f"{self.cursor + 1:,} / {n:,}", T.MUTED)
+        c.spans(
+            2,
+            y,
+            (f"{a.distance_km:.2f} km", T.ACCENT, True),
+            (f"   {a.date_local}   {clean(a.name)}", T.TEXT),
+            limit=right - 2,
+        )

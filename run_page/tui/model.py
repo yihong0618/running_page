@@ -14,16 +14,9 @@ from .theme import MONTHS, pace_of
 
 @dataclass
 class RunContext:
-    week_no: int
     week_km: float
-    week_days: list[float]
     month_km: float
     year_km: float
-    month_idx: int
-    month_count: int
-    year_idx: int
-    year_count: int
-    year_total: float
     pace_rank: float | None  # share of the year's activities that were slower
 
 
@@ -36,54 +29,33 @@ class History:
         )
         self.data = aggregate_activities(self.activities)
         self._ctx: dict[int, RunContext] = {}
-        self._pos = {id(a): i for i, a in enumerate(self.activities)}
         self._build()
-
-    def recent(self, a: Activity, n: int) -> list[Activity]:
-        """The `n` activities up to and including `a`."""
-        i = self._pos.get(id(a), 0)
-        return self.activities[max(0, i - n + 1) : i + 1]
 
     def context(self, a: Activity) -> RunContext | None:
         return self._ctx.get(id(a))
 
     def _build(self) -> None:
         by_year: dict[str, list[Activity]] = defaultdict(list)
-        by_week: dict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0] * 7)
-        month_counts: dict[str, int] = defaultdict(int)
         for a in self.activities:
             by_year[a.year].append(a)
-            iso = a.date_obj.isocalendar()
-            by_week[(iso[0], iso[1])][iso[2] - 1] += a.distance_km
-            month_counts[a.date_local[:7]] += 1
 
         week_km: dict[tuple[int, int], float] = defaultdict(float)
-        for year, acts in by_year.items():
+        for acts in by_year.values():
             paces = sorted(p for a in acts if (p := a.pace_seconds_per_km))
-            total = self.data.year_stats[year].total_distance
             ytd = 0.0
             mtd: dict[str, float] = defaultdict(float)
-            midx: dict[str, int] = defaultdict(int)
-            for i, a in enumerate(acts, 1):
+            for a in acts:
                 iso = a.date_obj.isocalendar()
                 wk, mo = (iso[0], iso[1]), a.date_local[:7]
                 km = a.distance_km
                 ytd += km
                 week_km[wk] += km
                 mtd[mo] += km
-                midx[mo] += 1
                 pace = a.pace_seconds_per_km
                 self._ctx[id(a)] = RunContext(
-                    week_no=iso[1],
                     week_km=week_km[wk],
-                    week_days=by_week[wk],
                     month_km=mtd[mo],
                     year_km=ytd,
-                    month_idx=midx[mo],
-                    month_count=month_counts[mo],
-                    year_idx=i,
-                    year_count=len(acts),
-                    year_total=total,
                     pace_rank=(
                         1 - bisect_left(paces, pace) / max(1, len(paces) - 1)
                         if pace and len(paces) > 1
@@ -166,21 +138,6 @@ class Summary:
             self.trend_labels = years
             self.trend = [data.year_stats[y].total_distance for y in years]
             self.trend_counts = [data.year_stats[y].count for y in years]
-
-        # Dense series for sparklines.
-        self.series: list[float] = []
-        if weekly and self.single_year and self.focus_year.isdigit():
-            y = int(self.focus_year)
-            d = date(y, 1, 1)
-            d -= timedelta(days=d.weekday())
-            while d <= date(y, 12, 31):
-                self.series.append(weekly.get(d, 0.0))
-                d += timedelta(days=7)
-        elif per_month:
-            (y, m), end = min(per_month), max(per_month)
-            while (y, m) <= end:
-                self.series.append(per_month.get((y, m), 0.0))
-                y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
         self.buckets = self._buckets(acts)
 

@@ -16,30 +16,6 @@ from . import theme as T
 
 _VBLOCKS = " ▁▂▃▄▅▆▇█"
 
-# 3x5 pixel glyphs, drawn two pixels per cell with half blocks.
-_FONT = {
-    "0": "###/#.#/#.#/#.#/###",
-    "1": ".#./##./.#./.#./###",
-    "2": "###/..#/###/#../###",
-    "3": "###/..#/.##/..#/###",
-    "4": "#.#/#.#/###/..#/..#",
-    "5": "###/#../###/..#/###",
-    "6": "###/#../###/#.#/###",
-    "7": "###/..#/..#/.#./.#.",
-    "8": "###/#.#/###/#.#/###",
-    "9": "###/#.#/###/..#/###",
-    ".": "././././#",
-    ",": "./././#/#",
-    ":": "./#/./#/.",
-    " ": "././././.",
-    "-": ".../.../###/.../...",
-    "–": ".../.../###/.../...",
-    "k": "#../#.#/##./#.#/#.#",
-    "h": "#../#../###/#.#/#.#",
-    "m": "...../...../#####/#.#.#/#.#.#",
-}
-_GLYPHS = {k: v.split("/") for k, v in _FONT.items()}
-
 
 @lru_cache(maxsize=16384)
 def _style(fg: str, bg: str, bold: bool) -> Style:
@@ -77,10 +53,6 @@ def truncate(text: str, width: int) -> str:
         out.append(ch)
         used += w
     return "".join(out).rstrip() + "…"
-
-
-def big_width(text: str) -> int:
-    return max(0, sum(len(_GLYPHS.get(c, _GLYPHS[" "])[0]) + 1 for c in text) - 1)
 
 
 class Canvas:
@@ -286,56 +258,6 @@ class Canvas:
             c = T.mix(start, color, (i + 0.5) / max(1, h)) if start else color
             for cx in range(x, x + w):
                 self.put(cx, bottom - i, _VBLOCKS[part], c)
-
-    def sparkline(
-        self, x: int, y: int, w: int, h: int, values: list[float], color: str
-    ) -> None:
-        if not values or w <= 0:
-            return
-        n = len(values)
-        cols = min(w, n)
-        sampled = []
-        for i in range(cols):
-            chunk = values[i * n // cols : max(i * n // cols + 1, (i + 1) * n // cols)]
-            sampled.append(sum(chunk))
-        peak = max(sampled) or 1
-        for i, v in enumerate(sampled):
-            if v > 0:
-                self.vbar(
-                    x + i,
-                    y + h - 1,
-                    1,
-                    h,
-                    v / peak,
-                    color,
-                    T.mix(T.CARD, color, 0.35),
-                )
-            else:
-                self.put(x + i, y + h - 1, "▁", T.LINE)
-
-    def big(
-        self,
-        x: int,
-        y: int,
-        text: str,
-        color: str,
-        end: str | None = None,
-    ) -> int:
-        """Draw text in a 3-row pixel font; return the column after it."""
-        total = max(1, big_width(text) - 1)
-        x0 = x
-        for ch in text:
-            glyph = _GLYPHS.get(ch, _GLYPHS[" "]) + ["." * 5]
-            for i in range(len(glyph[0])):
-                c = T.mix(color, end, (x + i - x0) / total) if end else color
-                for row in range(3):
-                    top = glyph[row * 2][i] == "#"
-                    low = glyph[row * 2 + 1][i] == "#"
-                    if top or low:
-                        g = "█" if top and low else ("▀" if top else "▄")
-                        self.put(x + i, y + row, g, c)
-            x += len(glyph[0]) + 1
-        return x - 1
 
     def scrollbar(self, x: int, y: int, h: int, offset: int, total: int) -> None:
         if total <= h or h <= 0:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections import defaultdict
 from functools import lru_cache
 from itertools import pairwise
@@ -47,7 +48,14 @@ class BrailleCanvas:
             self.value[i] = v
 
     def draw_line(
-        self, x0: int, y0: int, x1: int, y1: int, v: float = 0.0, thick: bool = False
+        self,
+        x0: int,
+        y0: int,
+        x1: int,
+        y1: int,
+        v: float = 0.0,
+        thick: bool = False,
+        end_v: float | None = None,
     ) -> None:
         if (
             max(x0, x1) < 0
@@ -61,6 +69,7 @@ class BrailleCanvas:
         dy = -abs(y1 - y0)
         sy = 1 if y0 < y1 else -1
         err = dx + dy
+        step = (end_v - v) / max(dx, -dy, 1) if end_v is not None else 0.0
         while True:
             self._set(x0, y0, v)
             if thick:
@@ -70,6 +79,7 @@ class BrailleCanvas:
                     self._set(x0 + 1, y0, v)
             if x0 == x1 and y0 == y1:
                 break
+            v += step
             e2 = 2 * err
             if e2 >= dy:
                 err += dy
@@ -119,20 +129,26 @@ def decode_route(encoded: str | None) -> Route | None:
 class Projection:
     """Fit a route into a dot grid while preserving its aspect ratio."""
 
-    def __init__(self, route: Route, w: int, h: int, pad: float = 0.0):
+    def __init__(
+        self, route: Route, w: int, h: int, pad: float = 0.0, zoom: float = 1.0
+    ):
         self.lat0, self.lng0 = route.center
         self.kx = max(0.05, math.cos(math.radians(self.lat0)))
         span_x = max((route.east - route.west) * self.kx, 1e-6)
         span_y = max(route.north - route.south, 1e-6)
         avail_w, avail_h = max(1.0, w - 1 - 2 * pad), max(1.0, h - 1 - 2 * pad)
-        self.scale = min(avail_w / span_x, avail_h / span_y)
+        self.scale = min(avail_w / span_x, avail_h / span_y) * zoom
         self.cx, self.cy = (w - 1) / 2, (h - 1) / 2
 
-    def __call__(self, lat: float, lng: float) -> tuple[int, int]:
+    def project(self, lat: float, lng: float) -> tuple[float, float]:
         return (
-            round(self.cx + (lng - self.lng0) * self.kx * self.scale),
-            round(self.cy - (lat - self.lat0) * self.scale),
+            self.cx + (lng - self.lng0) * self.kx * self.scale,
+            self.cy - (lat - self.lat0) * self.scale,
         )
+
+    def __call__(self, lat: float, lng: float) -> tuple[int, int]:
+        x, y = self.project(lat, lng)
+        return round(x), round(y)
 
     @property
     def metres_per_dot(self) -> float:
@@ -149,7 +165,7 @@ class Projection:
         )
 
 
-def _points(route: Route, proj: Projection) -> list[tuple[int, int]]:
+def project_points(route: Route, proj: Projection) -> list[tuple[int, int]]:
     pts: list[tuple[int, int]] = []
     for lat, lng in route.coords:
         p = proj(lat, lng)
@@ -204,11 +220,10 @@ class RouteIndex:
         return found
 
 
-def _nice_scale(max_m: float) -> tuple[float, str]:
-    for m in (50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100, 50, 20):
-        if m <= max_m:
-            return m, f"{m // 1000} km" if m >= 1000 else f"{m} m"
-    return 10, "10 m"
+def _nice_step(value: float) -> float:
+    """Largest 1, 2 or 5 times a power of ten that fits."""
+    unit = 10 ** math.floor(math.log10(value))
+    return unit * (5 if value >= 5 * unit else 2 if value >= 2 * unit else 1)
 
 
 class RouteScene:
@@ -222,69 +237,121 @@ class RouteScene:
         stops: tuple[str, ...],
         index: RouteIndex | None = None,
         bg: str = T.CARD,
+        *,
+        distance_km: float = 0.0,
+        zoom: float = 1.0,
     ):
         self.w, self.h, self.bg, self.stops = w, h, bg, stops
         self.route = route
         pad = max(4.0, min(w * 2, h * 4) * 0.1)
-        self.proj = proj = Projection(route, w * 2, h * 4, pad)
-        self.pts = pts = _points(route, proj)
+        self.proj = proj = Projection(route, w * 2, h * 4, pad, zoom)
+        self.pts = [proj(*p) for p in route.coords]
+        self.start = self.pts[0][0] // 2, self.pts[0][1] // 4
+        self.finish = self.pts[-1][0] // 2, self.pts[-1][1] // 4
         self.thick = w >= 50 and h >= 14
 
+        # Measure before rounding to terminal dots so resizing and zooming keep
+        # the same splits. Summary polylines have no per-point distance data.
         lengths = [0.0]
-        for a, b in pairwise(pts):
-            lengths.append(lengths[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
-        self.lengths = lengths
+        for a, b in pairwise(route.coords):
+            lengths.append(
+                lengths[-1] + math.hypot(b[0] - a[0], (b[1] - a[1]) * proj.kx)
+            )
+        self.distance_km = (
+            distance_km
+            if 0 < distance_km < math.inf
+            else lengths[-1] * _M_PER_DEG / 1000
+        )
+        self.fractions = [d / (lengths[-1] or 1) for d in lengths]
+        self.markers = self._km_markers()
 
         self.backdrop = Canvas(w, h, bg)
-        for y in range(1, h, 3):
-            for x in range(2, w, 6):
-                self.backdrop.put(x, y, "·", T.mix(bg, T.FAINT, 0.45))
         if index is not None:
-            ghost = BrailleCanvas(w, h)
-            counts: dict[int, int] = {}
-            for other in index.near(proj.bounds(w * 2, h * 4)):
-                if other is route:
+            self._draw_history(index)
+        self.line, _ = self._trace(1.0)
+        for i, bits in self.line.cells.items():
+            self.backdrop.put(
+                i % w, i // w, chr(BRAILLE_BASE + bits), T.mix(bg, stops[0], 0.35)
+            )
+
+    def _draw_history(self, index: RouteIndex) -> None:
+        cells: dict[int, int] = defaultdict(int)
+        counts: dict[int, int] = defaultdict(int)
+        for other in index.near(self.proj.bounds(2 * self.w, 4 * self.h)):
+            if other is self.route:
+                continue
+            path = BrailleCanvas(self.w, self.h)
+            prev = self.proj(*other.coords[0])
+            for lat, lng in other.coords[1:]:
+                cur = self.proj(lat, lng)
+                if abs(cur[0] - prev[0]) + abs(cur[1] - prev[1]) < 2:
                     continue
-                seen: set[int] = set()
-                prev = proj(*other.coords[0])
-                for lat, lng in other.coords[1:]:
-                    cur = proj(lat, lng)
-                    if abs(cur[0] - prev[0]) + abs(cur[1] - prev[1]) < 2:
-                        continue
-                    ghost.draw_line(*prev, *cur)
-                    if 0 <= cur[0] < ghost.w and 0 <= cur[1] < ghost.h:
-                        cell = (cur[1] >> 2) * w + (cur[0] >> 1)
-                        if cell not in seen:
-                            seen.add(cell)
-                            counts[cell] = counts.get(cell, 0) + 1
-                    prev = cur
-            peak = max(counts.values(), default=1)
-            for i, bits in ghost.cells.items():
-                t = math.sqrt(counts.get(i, 1) / peak)
-                self.backdrop.put(
-                    i % w,
-                    i // w,
-                    chr(BRAILLE_BASE + bits),
-                    T.mix(bg, T.MUTED, 0.16 + 0.26 * t),
+                path.draw_line(*prev, *cur)
+                prev = cur
+            # Each route contributes once per cell, even on repeated laps.
+            for i, bits in path.cells.items():
+                cells[i] |= bits
+                counts[i] += 1
+        peak = max(counts.values(), default=1)
+        for i, bits in cells.items():
+            if self.h >= 8 and i // self.w in (0, self.h - 1):
+                continue
+            t = math.sqrt(counts[i] / peak)
+            self.backdrop.put(
+                i % self.w,
+                i // self.w,
+                chr(BRAILLE_BASE + bits),
+                T.mix(self.bg, T.BLUE, 0.18 + 0.35 * t),
+            )
+
+    def _position(self, progress: float) -> tuple[int, tuple[int, int]]:
+        i = bisect_left(self.fractions, progress, lo=1, hi=len(self.pts) - 1)
+        a, b = self.pts[i - 1], self.pts[i]
+        span = self.fractions[i] - self.fractions[i - 1]
+        f = (progress - self.fractions[i - 1]) / span if span else 0
+        return i, (round(a[0] + (b[0] - a[0]) * f), round(a[1] + (b[1] - a[1]) * f))
+
+    def _km_markers(self) -> list[tuple[float, int, int, str]]:
+        if self.w < 30 or self.h < 8 or self.distance_km <= 1:
+            return []
+        budget = max(5, min(12, self.h // 2))
+        step = max(1, round(1 / _nice_step(budget / self.distance_km)))
+        occupied = [self.start, self.finish]
+        markers = []
+        for km in range(step, math.ceil(self.distance_km), step):
+            fraction = km / self.distance_km
+            _, (dx, dy) = self._position(fraction)
+            x, y = dx // 2, dy // 4
+            label = str(km)
+            if y <= 0 or y >= self.h - 1 or x + len(label) >= self.w:
+                continue
+            if any(abs(x - px) < 5 and abs(y - py) < 2 for px, py in occupied):
+                continue
+            markers.append((fraction, x, y, label))
+            occupied.append((x, y))
+        return markers
+
+    def _trace(self, progress: float) -> tuple[BrailleCanvas, tuple[int, int]]:
+        line = BrailleCanvas(self.w, self.h)
+        last, head = self._position(progress)
+        for i in range(1, last + 1):
+            a = self.pts[i - 1]
+            b = head if i == last else self.pts[i]
+            if a != b:
+                line.draw_line(
+                    *a,
+                    *b,
+                    v=self.fractions[i - 1],
+                    thick=self.thick,
+                    end_v=progress if i == last else self.fractions[i],
                 )
+        return line, head
 
     def paint(self, c: Canvas, x0: int, y0: int, progress: float = 1.0) -> None:
         c.blit(self.backdrop, x0, y0)
-        total = self.lengths[-1] or 1.0
-        limit = total * progress
-        line = BrailleCanvas(self.w, self.h)
-        head = self.pts[0]
-        for i in range(1, len(self.pts)):
-            a, b = self.pts[i - 1], self.pts[i]
-            if self.lengths[i] > limit:
-                seg = self.lengths[i] - self.lengths[i - 1] or 1
-                f = (limit - self.lengths[i - 1]) / seg
-                b = (round(a[0] + (b[0] - a[0]) * f), round(a[1] + (b[1] - a[1]) * f))
-            line.draw_line(*a, *b, v=self.lengths[i] / total, thick=self.thick)
-            head = b
-            if self.lengths[i] > limit:
-                break
-
+        line, head = (
+            self._trace(progress) if progress < 1 else (self.line, self.pts[-1])
+        )
         for i, bits in line.cells.items():
             c.put(
                 x0 + i % self.w,
@@ -293,28 +360,79 @@ class RouteScene:
                 T.gradient(self.stops, line.value[i]),
             )
 
-        sx, sy = self.pts[0][0] >> 1, self.pts[0][1] >> 2
+        sx, sy = self.start
         hx, hy = head[0] >> 1, head[1] >> 2
-        if progress < 1:
-            c.put(x0 + hx, y0 + hy, "●", T.BRIGHT, bold=True)
-        elif (hx, hy) != (sx, sy):
-            c.put(x0 + hx, y0 + hy, "◉", T.BRIGHT, bold=True)
-        c.put(x0 + sx, y0 + sy, "●", T.GREEN, bold=True)
+        for fraction, x, y, label in self.markers:
+            if fraction <= progress and not (y == hy and x <= hx < x + len(label)):
+                c.text(
+                    x0 + x,
+                    y0 + y,
+                    label,
+                    T.ON_ACCENT,
+                    T.gradient(self.stops, fraction),
+                    bold=True,
+                )
 
-    def paint_overlay(self, c: Canvas, x0: int, y0: int) -> None:
-        """Scale bar, compass and coordinates along the map edges."""
+        if progress >= 1 and self.start == self.finish:
+            c.put(x0 + sx, y0 + sy, "◎", T.GREEN, bold=True)
+        else:
+            c.put(x0 + sx, y0 + sy, "●", T.GREEN, bold=True)
+            c.put(x0 + hx, y0 + hy, "●" if progress < 1 else "◉", T.BRIGHT, bold=True)
+
+    def paint_overlay(
+        self,
+        c: Canvas,
+        x0: int,
+        y0: int,
+        *,
+        expanded: bool = True,
+        progress: float = 1.0,
+    ) -> None:
+        """Keep navigation cues on the padded rows outside the route."""
         if self.w < 30 or self.h < 8:
             return
-        metres, label = _nice_scale(self.proj.metres_per_dot * 2 * (self.w // 5))
-        cells = max(2, round(metres / self.proj.metres_per_dot / 2))
+        metres_per_cell = 2 * self.proj.metres_per_dot
+        metres = _nice_step(metres_per_cell * (self.w // 5))
+        label = f"{metres / 1000:g} km" if metres >= 1000 else f"{metres:g} m"
+        cells = max(2, round(metres / metres_per_cell))
         y = y0 + self.h - 1
-        c.fill(x0 + 1, y, cells + width_of(label) + 3, 1, self.bg)
-        c.text(x0 + 2, y, "├" + "─" * (cells - 2) + "┤", T.MUTED)
-        c.text(x0 + 3 + cells, y, label, T.MUTED)
-        c.text(x0 + self.w - 4, y0, " ↑N ", T.MUTED, self.bg)
+        scale = " ├" + "─" * (cells - 2) + "┤ " + label + " "
+        c.text(x0 + 1, y, scale, T.MUTED, self.bg)
+        c.text(x0 + self.w - 5, y0, " ↑N ", T.MUTED, self.bg)
+        if progress < 1:
+            km = f" {progress * self.distance_km:.2f} / {self.distance_km:.2f} km "
+            end = c.text(x0 + 1, y0, km, T.TEXT, self.bg, width=self.w - 7)
+            width = min(20, x0 + self.w - end - 6)
+            if width >= 6:
+                c.meter(end, y0, width, progress, self.stops[-1], start=self.stops[0])
+        if not expanded:
+            return
+        if progress >= 1:
+            if self.start == self.finish:
+                end = c.spans(x0 + 2, y0, ("◎ ", T.GREEN), ("Start / finish", T.MUTED))
+            else:
+                end = c.spans(
+                    x0 + 2,
+                    y0,
+                    ("● ", T.GREEN),
+                    ("Start   ", T.MUTED),
+                    ("◉ ", T.BRIGHT),
+                    ("Finish", T.MUTED),
+                )
+            if self.markers and self.w >= 40:
+                fraction, _, _, mark = self.markers[0]
+                end = c.text(
+                    end + 3,
+                    y0,
+                    mark,
+                    T.ON_ACCENT,
+                    T.gradient(self.stops, fraction),
+                    bold=True,
+                )
+                c.text(end, y0, " km mark", T.MUTED)
         lat, lng = self.route.center
         coords = f" {abs(lat):.3f}°{'N' if lat >= 0 else 'S'} {abs(lng):.3f}°{'E' if lng >= 0 else 'W'} "
-        if self.w > cells + width_of(coords) + 12:
+        if self.w > width_of(scale) + width_of(coords) + 4:
             c.rtext(x0 + self.w - 1, y, coords, T.FAINT, bg=self.bg)
 
 
@@ -324,7 +442,7 @@ def thumbnail(encoded: str, w: int, h: int) -> tuple[tuple[int, int, str, float]
     if route is None or w < 2 or h < 1:
         return ()
     line = BrailleCanvas(w, h)
-    pts = _points(route, Projection(route, line.w, line.h, pad=1))
+    pts = project_points(route, Projection(route, line.w, line.h, pad=1))
     n = max(1, len(pts) - 1)
     for i in range(len(pts) - 1):
         line.draw_line(*pts[i], *pts[i + 1], v=i / n)
@@ -332,31 +450,3 @@ def thumbnail(encoded: str, w: int, h: int) -> tuple[tuple[int, int, str, float]
         (i % w, i // w, chr(BRAILLE_BASE + bits), line.value[i])
         for i, bits in line.cells.items()
     )
-
-
-def draw_track(c: Canvas, x: int, y: int, w: int, h: int, color: str) -> None:
-    """Stadium outline shown when an activity has no GPS route."""
-    line = BrailleCanvas(w, h)
-    r = min(line.h * 0.36, line.w * 0.2)
-    half = min(line.w * 0.4 - r, r * 1.3)
-    cx, cy = line.w / 2, line.h / 2
-    for lane in range(3):
-        rr = r - lane * max(2.0, r * 0.16)
-        if rr <= 1:
-            break
-        pts = []
-        for side, start in ((1, -90), (-1, 90)):
-            for deg in range(start, start + 181, 10):
-                a = math.radians(deg)
-                pts.append(
-                    (
-                        round(cx + side * half + rr * math.cos(a)),
-                        round(cy + rr * math.sin(a)),
-                    )
-                )
-        pts.append(pts[0])
-        for a, b in pairwise(pts):
-            line.draw_line(*a, *b, v=lane)
-    for i, bits in line.cells.items():
-        fg = T.mix(color, T.CARD, 0.35 + 0.25 * line.value[i])
-        c.put(x + i % w, y + i // w, chr(BRAILLE_BASE + bits), fg)
