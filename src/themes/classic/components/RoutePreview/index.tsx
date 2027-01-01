@@ -1,11 +1,7 @@
 import React, { useMemo } from 'react';
-import { isIndoorActivity, pathForRun } from '../../utils/geoUtils';
+import { pathForRun } from '../../utils/geoUtils';
 import type { Activity } from '../../utils/utils';
-import {
-  NO_ROUTE_DATA,
-  INVALID_ROUTE_DATA,
-  INDOOR_COLOR,
-} from '../../utils/const';
+import { NO_ROUTE_DATA, INVALID_ROUTE_DATA } from '../../utils/const';
 import styles from './style.module.css';
 
 interface RoutePreviewProps {
@@ -37,10 +33,7 @@ const RoutePreview: React.FC<RoutePreviewProps> = React.memo(
 
       const routes = withRoutes.map((activity, index) => {
         const path = pathForRun(activity);
-        const indoor = isIndoorActivity(activity, path);
-        const color = indoor
-          ? INDOOR_COLOR
-          : ROUTE_COLORS[index % ROUTE_COLORS.length];
+        const color = ROUTE_COLORS[index % ROUTE_COLORS.length];
         for (let j = 0; j < path.length; j++) {
           const lng = path[j][0];
           const lat = path[j][1];
@@ -50,7 +43,7 @@ const RoutePreview: React.FC<RoutePreviewProps> = React.memo(
           if (lat > maxLat) maxLat = lat;
           totalPts++;
         }
-        return { path, color, indoor };
+        return { path, color };
       });
 
       if (totalPts === 0) return { state: 'invalid' as const };
@@ -89,7 +82,6 @@ const RoutePreview: React.FC<RoutePreviewProps> = React.memo(
             key: `${idx}-${route.color}-${p.length}`,
             d: parts.join(' '),
             color: route.color,
-            indoor: route.indoor,
             startX,
             startY,
             endX,
@@ -138,8 +130,7 @@ const RoutePreview: React.FC<RoutePreviewProps> = React.memo(
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                opacity={route.indoor ? 0.6 : 0.8}
-                strokeDasharray={route.indoor ? '4,3' : undefined}
+                opacity="0.8"
               />
               <circle
                 cx={route.startX}

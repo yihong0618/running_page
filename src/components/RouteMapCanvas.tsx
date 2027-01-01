@@ -11,7 +11,6 @@ import type { CameraOptions, GeoJSONSource, MapEventType } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Activity } from '../types';
-import { hasRoute, routeForActivity } from '../core/routeFallback';
 import {
   decodePolylineOverview,
   decodePolylineWithBBox,
@@ -26,7 +25,6 @@ setWorkerUrl(maplibreWorkerUrl);
 
 export interface RouteMapProps {
   activities: Activity[];
-  allActivities?: Activity[];
   selectedActivity?: Activity | null;
   dark?: boolean;
   onClearSelection?: () => void;
@@ -83,7 +81,6 @@ function getRouteEntry(
 
 export function RouteMapCanvas({
   activities,
-  allActivities = activities,
   selectedActivity,
   dark,
   onClearSelection,
@@ -115,30 +112,13 @@ export function RouteMapCanvas({
     [brandStyle, dark]
   );
 
-  const displayActivity = useMemo(
-    () =>
-      selectedActivity && polylinesReady
-        ? routeForActivity(selectedActivity, allActivities)
-        : null,
-    [selectedActivity, allActivities, polylinesReady]
-  );
-  const fallbackActivity =
-    selectedActivity && polylinesReady && !hasRoute(selectedActivity)
-      ? displayActivity
-      : null;
-
   // Build GeoJSON features + fast O(routes) bounds from pre-cached 4-number bboxes
   const { routes, routeBounds } = useMemo(() => {
     if (!polylinesReady) {
       return { routes: [] as RouteFeature[], routeBounds: new LngLatBounds() };
     }
-    const isSingle = Boolean(selectedActivity);
-    const items = isSingle
-      ? displayActivity
-        ? [displayActivity]
-        : []
-      : activities;
-    const useOverview = !isSingle && items.length > 20;
+    const items = selectedActivity ? [selectedActivity] : activities;
+    const useOverview = !selectedActivity && items.length > 20;
 
     const features: RouteFeature[] = [];
     let minLng = Infinity;
@@ -162,7 +142,7 @@ export function RouteMapCanvas({
         : new LngLatBounds();
 
     return { routes: features, routeBounds: bounds };
-  }, [activities, selectedActivity, displayActivity, polylinesReady]);
+  }, [activities, selectedActivity, polylinesReady]);
 
   const fitRoutes = useCallback(() => {
     const map = mapRef.current;
@@ -414,16 +394,6 @@ export function RouteMapCanvas({
           </button>
         </div>
       </div>
-      {fallbackActivity && (
-        <p
-          role="status"
-          className="px-4 pb-2 text-xs text-[var(--color-muted)]"
-        >
-          {zh
-            ? `此活动没有可用的 GPS 轨迹，现显示之前最近一次有轨迹的活动：${fallbackActivity.name}（${fallbackActivity.start_date_local}）。`
-            : `This activity has no usable GPS route. Showing the most recent earlier mapped activity: ${fallbackActivity.name} (${fallbackActivity.start_date_local}).`}
-        </p>
-      )}
       <div className="route-map-body">
         <div ref={containerRef} className="h-full w-full" />
         {polylinesReady && !routes.length && (

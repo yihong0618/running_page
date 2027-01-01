@@ -42,7 +42,6 @@ interface CachedRunGeo {
   maxLng: number;
   maxLat: number;
   center: Coordinate | null;
-  indoor: boolean;
 }
 
 const runGeoCache = new WeakMap<Activity, CachedRunGeo>();
@@ -102,14 +101,6 @@ function getRunGeo(run: Activity): CachedRunGeo {
       ? [(minLng + maxLng) / 2, (minLat + maxLat) / 2]
       : null;
 
-  const isIndoorTagged =
-    run.subtype === 'indoor' || run.subtype === 'treadmill';
-  const indoor = isIndoorTagged
-    ? coords.length < 2 ||
-      !Number.isFinite(minLng) ||
-      Math.max(maxLng - minLng, maxLat - minLat) < 0.003
-    : false;
-
   const entry: CachedRunGeo = {
     polyline: run.summary_polyline,
     coords,
@@ -118,7 +109,6 @@ function getRunGeo(run: Activity): CachedRunGeo {
     maxLng,
     maxLat,
     center,
-    indoor,
   };
   runGeoCache.set(run, entry);
   return entry;
@@ -126,29 +116,6 @@ function getRunGeo(run: Activity): CachedRunGeo {
 
 export const pathForRun = (run: Activity): Coordinate[] => {
   return getRunGeo(run).coords;
-};
-
-export const isIndoorActivity = (
-  run: Activity,
-  routePoints?: Coordinate[]
-): boolean => {
-  if (!routePoints) return getRunGeo(run).indoor;
-  if (run.subtype !== 'indoor' && run.subtype !== 'treadmill') return false;
-  if (routePoints.length < 2) return true;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < routePoints.length; i++) {
-    const [x, y] = routePoints[i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return true;
-  return Math.max(maxX - minX, maxY - minY) < 0.003;
 };
 
 const colorForRun = (run: Activity, dark: boolean): string => {
@@ -197,7 +164,6 @@ export function featureForRun(run: Activity, dark = true): Feature<LineString> {
     type: 'Feature',
     properties: {
       color: colorForRun(run, dark),
-      indoor: geo.indoor,
     },
     geometry: {
       type: 'LineString',
@@ -496,13 +462,12 @@ const getCityResolutionContext = (
     }
   }
 
-  // Prefer a median of local outdoor routes over a generic city center.
+  // Prefer a median of local routes over a generic city center.
   const explicitKeyCache = new Map<string, string>();
-  const outdoorByCity = new Map<string, Coordinate[]>();
+  const centersByCity = new Map<string, Coordinate[]>();
 
   for (let i = 0; i < allActivities.length; i++) {
     const r = allActivities[i];
-    if (r.subtype === 'indoor' || r.subtype === 'treadmill') continue;
     const center =
       (!NEED_FIX_MAP && historicalCenters.get(r)) || getRunGeo(r).center;
     const key = resolveExplicitCityKey(
@@ -513,16 +478,16 @@ const getCityResolutionContext = (
     if (!center || !key) continue;
     const reference = cityCenters.get(key);
     if (reference && distanceKm(center, reference) > 60) continue;
-    let list = outdoorByCity.get(key);
+    let list = centersByCity.get(key);
     if (!list) {
       list = [];
-      outdoorByCity.set(key, list);
+      centersByCity.set(key, list);
     }
     list.push(center);
   }
 
   const anchors = new Map<string, Coordinate>();
-  for (const [key, list] of outdoorByCity) {
+  for (const [key, list] of centersByCity) {
     anchors.set(key, medianCenter(list));
   }
 
@@ -613,7 +578,7 @@ export const groupRunsByCityAnchor = (
   allActivities: Activity[]
 ): CityClusterGroup[] => {
   const ctx = getCityResolutionContext(allActivities);
-  // Resolve each activity before considering proximity. A reused polyline
+  // Resolve each activity before considering proximity. A misplaced polyline
   // must never rename an entire cluster or displace another city's routes.
   const groups = new Map<string, Omit<CityClusterGroup, 'view'>>();
   const unnamed: Omit<CityClusterGroup, 'view'>[] = [];
@@ -651,11 +616,8 @@ export const groupRunsByCityAnchor = (
   return [...groups.values(), ...unnamed]
     .map((group) => {
       // Keep lifetime anchors for city resolution and route validation, but
-      // place the marker (and connecting line) using the selected outdoor runs.
+      // place the marker (and connecting line) using the selected runs.
       const selectedCenters = group.trackRuns
-        .filter(
-          (run) => run.subtype !== 'indoor' && run.subtype !== 'treadmill'
-        )
         .map((run) => getRunGeo(run).center)
         .filter((center): center is Coordinate => center !== null);
       const center = selectedCenters.length

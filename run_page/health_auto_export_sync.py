@@ -17,7 +17,6 @@ from sqlalchemy import func, insert, inspect, select, update
 
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 RUN_TYPES = {"Running", "Outdoor Run", "Indoor Run", "跑步", "户外 跑步", "室内 跑步"}
-INDOOR_TYPES = {"Indoor Run", "室内 跑步"}
 DISTANCE_UNITS = {"m": 1, "km": 1000, "mi": 1609.344}
 
 
@@ -57,19 +56,14 @@ def parse_workout(workout, since):
     if len(points) >= 2:
         encoded = filter_route(polyline.encode(points)) or ""
 
-    indoor = (
-        workout.get("isIndoor") is True
-        or workout.get("location") in {"Indoor", "室内"}
-        or workout["name"] in INDOOR_TYPES
-    )
     heart_rate = workout.get("avgHeartRate") or (workout.get("heartRate") or {}).get(
         "avg"
     )
     elevation = workout.get("elevationUp")
     return external_id, {
-        "name": "Treadmill Run" if indoor else "Run",
+        "name": "Run",
         "type": "Run",
-        "subtype": "Treadmill" if indoor else "",
+        "subtype": "",
         "distance": distance,
         "moving_time": timedelta(seconds=duration),
         "elapsed_time": end - start,

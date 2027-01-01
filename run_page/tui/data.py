@@ -60,7 +60,7 @@ class Activity:
     average_heartrate: float | None
     elevation_gain: float | None
     average_speed: float  # m/s
-    streak: int
+    streak: int = 0
 
     # ── computed properties ────────────────────────────────
 
@@ -611,9 +611,19 @@ def load_activities(json_path: str | Path) -> list[Activity]:
     path = Path(json_path)
     if not path.exists():
         raise FileNotFoundError(f"Activities file not found: {path}")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    return [Activity(**item) for item in data]
+    activities = []
+    for item in data:
+        a = Activity(**item)
+        a.name = a.name or ""
+        a.type = a.type or "Workout"
+        a.distance = a.distance or 0.0
+        a.moving_time = a.moving_time or "0:00:00"
+        a.average_speed = a.average_speed or 0.0
+        a.streak = a.streak or 0
+        activities.append(a)
+    return activities
 
 
 def find_data_file() -> Path:

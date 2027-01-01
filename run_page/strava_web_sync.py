@@ -215,7 +215,7 @@ def _finalize(session, count):
     from generator import Generator
 
     gen = Generator(SQL_FILE)
-    # running_page's Generator exposes load() (with indoor-fix logic) instead of
+    # running_page's Generator exposes load() instead of
     # loadForMapping(); both return the list of activity dicts to write to JSON.
     activities_list = gen.load()
     with open(JSON_FILE, "w") as f:

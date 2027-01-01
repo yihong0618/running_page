@@ -293,35 +293,31 @@ const RunMap = ({
   }, [geoData, mapGeoData, isBigMap]);
 
   // Memoize expensive calculations
-  const { isSingleRun, startLon, startLat, endLon, endLat, isIndoorRun } =
-    useMemo(() => {
-      const isSingle =
-        !isOverview &&
-        geoData.features.length === 1 &&
-        geoData.features[0].geometry.coordinates.length;
+  const { isSingleRun, startLon, startLat, endLon, endLat } = useMemo(() => {
+    const isSingle =
+      !isOverview &&
+      geoData.features.length === 1 &&
+      geoData.features[0].geometry.coordinates.length;
 
-      let startLon = 0;
-      let startLat = 0;
-      let endLon = 0;
-      let endLat = 0;
-      let isIndoor = false;
+    let startLon = 0;
+    let startLat = 0;
+    let endLon = 0;
+    let endLat = 0;
 
-      if (isSingle) {
-        const points = geoData.features[0].geometry.coordinates as Coordinate[];
-        [startLon, startLat] = points[0];
-        [endLon, endLat] = points[points.length - 1];
-        isIndoor = geoData.features[0].properties?.indoor === true;
-      }
+    if (isSingle) {
+      const points = geoData.features[0].geometry.coordinates as Coordinate[];
+      [startLon, startLat] = points[0];
+      [endLon, endLat] = points[points.length - 1];
+    }
 
-      return {
-        isSingleRun: isSingle,
-        startLon,
-        startLat,
-        endLon,
-        endLat,
-        isIndoorRun: isIndoor,
-      };
-    }, [geoData, isOverview]);
+    return {
+      isSingleRun: isSingle,
+      startLon,
+      startLat,
+      endLon,
+      endLat,
+    };
+  }, [geoData, isOverview]);
 
   const onMove = useCallback(
     ({ viewState }: { viewState: IViewState }) => {
@@ -634,7 +630,7 @@ const RunMap = ({
               type="line"
               paint={{
                 'line-color': ['get', 'color'],
-                'line-width': isIndoorRun ? 3.5 : 4.5,
+                'line-width': 4.5,
                 'line-opacity': 1,
               }}
               layout={{

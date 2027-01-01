@@ -209,8 +209,6 @@ const getActivitySport = (act: Activity): string => {
       }
       return ACTIVITY_TYPES.RUN_GENERIC_TITLE;
     } else if (act.subtype === 'trail') return ACTIVITY_TYPES.RUN_TRAIL_TITLE;
-    else if (act.subtype === 'treadmill')
-      return ACTIVITY_TYPES.RUN_TREADMILL_TITLE;
     else return ACTIVITY_TYPES.RUN_GENERIC_TITLE;
   } else if (act.type === 'hiking') {
     return ACTIVITY_TYPES.HIKING_TITLE;

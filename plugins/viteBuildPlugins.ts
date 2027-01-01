@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Plugin } from 'vite';
-import { isValidPolyline, routeCenter } from '../src/core/polyline.ts';
+import { routeCenter } from '../src/core/polyline.ts';
 import svgoPlugin from '@svgr/plugin-svgo';
 
 // ── 1. Split activities.json into compact meta + lazy polylines ──────────────
@@ -225,25 +225,14 @@ export function buildSplitActivities(raw: RawActivity[]) {
   writeCol(speedX1000);
   writeCol(streaks);
 
-  // The first Classic map needs this year's tracks, lifetime city anchors,
-  // and the last earlier GPS track for activities without a usable route.
+  // The first Classic map needs this year's tracks and lifetime city anchors.
   const latestYear = raw.reduce(
     (year, a) => Math.max(year, Number(a.start_date_local.slice(0, 4))),
     0
   );
-  const previous = raw.reduce((best, a, i) => {
-    if (Number(a.start_date_local.slice(0, 4)) >= latestYear) return best;
-    if (best >= 0 && a.start_date_local <= raw[best].start_date_local)
-      return best;
-    return isValidPolyline(polylines[i]) ? i : best;
-  }, -1);
   const history: string[] = [];
   const recent = polylines.map((line, i) => {
-    if (
-      !line ||
-      i === previous ||
-      Number(raw[i].start_date_local.slice(0, 4)) === latestYear
-    )
+    if (!line || Number(raw[i].start_date_local.slice(0, 4)) === latestYear)
       return line;
     const center = routeCenter(line);
     if (!center) return line;
