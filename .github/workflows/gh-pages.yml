@@ -99,7 +99,7 @@ jobs:
         run: PATH_PREFIX=/$REPO_NAME pnpm build
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           # Upload dist repository; the artifact keeps the default
           # name "github-pages", which deploy-pages expects
