@@ -372,9 +372,8 @@ class RunningTUI(App):
         self.routes = RouteIndex(
             [a.summary_polyline for a in self.history.activities if a.summary_polyline]
         )
-        data = self.history.data
-        self.years = list(data.years)
-        self.sports = sorted(data.type_counts, key=lambda k: -data.type_counts[k])
+        self.years = self.history.years
+        self.sports = self.history.sports
         if first or (self.year != "All" and self.year not in self.years):
             self.year = self.years[0] if self.years else "All"
         if self.sport not in self.sports:

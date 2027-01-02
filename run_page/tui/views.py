@@ -441,7 +441,7 @@ class RouteMap(Surface):
         self.mode = self.MODES[0]
         self.quick = False
         self.started = 0.0
-        self.last_change = 0.0
+        self.last_change: float | None = None
         self.timer: Timer | None = None
         self.expanded = False
 
@@ -450,12 +450,13 @@ class RouteMap(Surface):
             return
         self.activity, self.index = a, index
         now = time.monotonic()
-        rapid = now - self.last_change < 0.25
+        # Show the full route on startup and when moving quickly through the list.
+        animate = self.last_change is not None and now - self.last_change >= 0.25
         self.last_change = now
-        if rapid or a is None or self.app.animation_level == "none":
-            self._stop()
-        else:
+        if animate and a is not None and self.app.animation_level != "none":
             self.replay(quick=True)
+        else:
+            self._stop()
         self.repaint()
 
     @property

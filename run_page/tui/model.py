@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import pairwise
 
-from .data import Activity, AggregatedData, aggregate_activities
+from .data import Activity, AggregatedData
 from .theme import MONTHS, pace_of
 
 
@@ -27,7 +27,6 @@ class History:
         self.activities = sorted(
             activities, key=lambda a: (a.start_date_local, a.run_id)
         )
-        self.data = aggregate_activities(self.activities)
         self._ctx: dict[int, RunContext] = {}
         self._build()
 
@@ -36,8 +35,12 @@ class History:
 
     def _build(self) -> None:
         by_year: dict[str, list[Activity]] = defaultdict(list)
+        sports: Counter[str] = Counter()
         for a in self.activities:
             by_year[a.year].append(a)
+            sports[a.sport_type_normalized] += 1
+        self.years = sorted(by_year, reverse=True)
+        self.sports = [sport for sport, _ in sports.most_common()]
 
         week_km: dict[tuple[int, int], float] = defaultdict(float)
         for acts in by_year.values():
